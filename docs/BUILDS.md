@@ -12,3 +12,4 @@
 | 21 | 1.0.21 | 2026-12-30 | [build-21](https://github.com/zigorminsk-debug/SoF/releases/tag/build-21) |
 | 27 | 1.0.27 | 2026-12-30 | [build-27](https://github.com/zigorminsk-debug/SoF/releases/tag/build-27) |
 | 29 | 1.0.29 | 2026-12-30 | [build-29](https://github.com/zigorminsk-debug/SoF/releases/tag/build-29) |
+| 31 | 1.0.31 | 2026-12-30 | [build-31](https://github.com/zigorminsk-debug/SoF/releases/tag/build-31) |
