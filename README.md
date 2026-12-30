@@ -1,5 +1,9 @@
 # SoF — прямая (serverless) связь между Android и Windows
 
+[![build](https://github.com/zigorminsk-debug/SoF/actions/workflows/build.yml/badge.svg)](https://github.com/zigorminsk-debug/SoF/actions/workflows/build.yml)
+[![latest build](https://img.shields.io/github/v/release/zigorminsk-debug/SoF?label=build&sort=semver)](https://github.com/zigorminsk-debug/SoF/releases)
+[![protocol](https://img.shields.io/badge/protocol-SoF%2F1-2E9E7E)](docs/PROTOCOL.md)
+
 **SoF** — мессенджер и телефон для Android + Windows, который работает **без собственных серверов**:
 переписка, файлы и голосовые звонки идут напрямую между устройствами, а для «поднятия канала»
 используется только Google Push (FCM) как побудка — плюс LAN-обнаружение и релей через уже
@@ -14,6 +18,20 @@
                         (содержимое переписки — не в пуше)
 ```
 
+## Как это проверить на двух устройствах за 2 минуты
+
+1. Установите APK на Android и распакуйте zip на Windows (или два Android-устройства).
+2. На обоих: «Мой номер» → «Копировать карточку» → передайте карточку друг другу любым
+   способом (Telegram, почта, флешка) и вставьте её в «＋ Контакт».
+3. Соедините устройства в одну Wi-Fi сеть. В течение 5–10 секунд в списке контактов
+   появится «на связи (LAN, RTT …)».
+4. Напишите сообщение, отправьте файл, нажмите «Звонок».
+5. Сверьте «Код безопасности» (12 цифр) — они должны совпасть на обоих устройствах.
+
+Если устройства в разных сетях: настройте Google Push ([docs/SETUP_PUSH.md](docs/SETUP_PUSH.md))
+или используйте релей — любой третий онлайн-абонент SoF перешлёт зашифрованный конверт
+(store-and-forward, читать он его не может).
+
 ## Что уже реализовано в этой ветке
 
 | Возможность | Android | Windows |
@@ -25,7 +43,8 @@
 | Передача файлов (чанки, возобновление, SHA-256 контроль) | ✅ | ✅ |
 | Голосовые звонки (UDP, ADPCM 16 кГц, шифрование медиа, jitter-buffer) | ✅ | ✅ |
 | Автовыбор оптимального канала (LAN → прямой → релей), замер RTT, failover | ✅ | ✅ |
-| Google Push: приём (FCM) / побудка | ✅ приём | только отправка |
+| Google Push: приём (FCM) / побудка | ✅ приём | только отправка (ограничение платформы) |
+| Детерминированный инициатор соединения (без «двойных» сессий) | ✅ | ✅ |
 | Релей/пересылка через онлайн-пира (store-and-forward) | ✅ | ✅ |
 | Сборка с номером на каждый успешный билд + GitHub Release | ✅ | ✅ |
 
@@ -69,8 +88,13 @@ cd android && gradle :app:assembleDebug
 dotnet build windows/SoF.Windows/SoF.Windows.csproj -c Release
 ```
 
-CI собирает оба приложения на каждый push, присваивает успешной сборке номер
-(`1.0.<run_number>`) и публикует Release с артефактами — см. [docs/BUILD.md](docs/BUILD.md).
+CI собирает оба приложения на каждый push, прогоняет одни и те же golden-векторы протокола
+на Kotlin и C#, присваивает успешной сборке номер (`1.0.<run_number>`) и публикует Release
+`build-<номер>` с APK, Windows-сборкой и `build-info.json` — см. [docs/BUILD.md](docs/BUILD.md)
+и журнал [docs/BUILDS.md](docs/BUILDS.md).
+
+Текущее состояние CI: обе платформы собираются, тесты протокола проходят,
+последний успешный релиз — [build-9](https://github.com/zigorminsk-debug/SoF/releases/tag/build-9).
 
 ## Лицензия
 

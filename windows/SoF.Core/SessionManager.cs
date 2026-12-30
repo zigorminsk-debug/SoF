@@ -1107,6 +1107,9 @@ public sealed class SessionManager : IDisposable
         var contact = _store.Contact(beacon.Number);
         if (contact is null) return;
         if (_sessions.TryGetValue(beacon.Number, out var existing) && existing.Alive) return;
+        // Детерминированный инициатор: дозванивается тот, чей номер больше (иначе два устройства
+        // одновременно откроют по две сессии и будут рвать друг другу канал).
+        if (string.CompareOrdinal(Identity.Number, beacon.Number) < 0) return;
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         if (_lastConnectAttempt.TryGetValue(beacon.Number, out var last) && now - last < 8000) return;
         _lastConnectAttempt[beacon.Number] = now;

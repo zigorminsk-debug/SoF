@@ -978,6 +978,9 @@ class SessionManager(
         discovered[beacon.number] = beacon
         val contact = store.contact(beacon.number) ?: return
         if (sessions[beacon.number]?.alive == true) return
+        // Чтобы два устройства не дозванивались друг другу одновременно (и не рвали сессии),
+        // инициатор строго определён: дозванивается тот, чей номер лексикографически больше.
+        if (identity.number < beacon.number) return
         val now = System.currentTimeMillis()
         val last = lastConnectAttempt[beacon.number] ?: 0L
         if (now - last < 8000) return

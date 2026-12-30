@@ -27,7 +27,10 @@ class SoFService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        SofRuntime.ensureStarted(this)
+        // Важно: НЕ вызываем SofRuntime.ensureStarted() — он снова стартует сервис,
+        // и получился бы бесконечный цикл onStartCommand.
+        SofRuntime.attach(this)
+        if (!SofRuntime.sessionManager.isRunning()) SofRuntime.sessionManager.start()
         return START_STICKY
     }
 
