@@ -46,7 +46,7 @@ class Discovery(
             s.reuseAddress = true
             s.bind(InetSocketAddress(PORT))
             s.joinGroup(group)
-            s.timeout = 1000
+            s.soTimeout = 1000
             socket = s
         } catch (e: Exception) {
             Logx.i("lan", "multicast недоступен: ${e.message}")

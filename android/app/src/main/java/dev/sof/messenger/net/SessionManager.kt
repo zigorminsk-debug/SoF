@@ -45,9 +45,8 @@ class SessionManager(
         fun onMessageStatus(peer: String, id: String, status: String)
         fun onProgress(peer: String, id: String, done: Long, total: Long)
         fun onIncomingCall(peer: String, callId: String)
-        fun onCallState(callId: String, state: String)
-        fun onPeerOnline(number: String)
-        fun onPeerOffline(number: String)
+        fun onCallState(state: String)
+        fun onPeerStatus(number: String, online: Boolean)
         fun onLog(line: String)
     }
 
@@ -381,7 +380,7 @@ class SessionManager(
         contact.lastSeen = System.currentTimeMillis()
         store.upsertContact(contact)
         store.rememberEndpoint(session.number, "${session.remoteHost}:${session.remoteTcpPort}")
-        listener.onPeerOnline(session.number)
+        listener.onPeerStatus(session.number, true)
         spawn("sof-read-${session.number}") { readLoop(session) }
         flushRelayQueue(session)
     }
@@ -398,7 +397,7 @@ class SessionManager(
         } finally {
             session.close()
             sessions.remove(session.number, session)
-            listener.onPeerOffline(session.number)
+            listener.onPeerStatus(session.number, false)
         }
     }
 
