@@ -24,7 +24,7 @@ class CallSignalingTest {
         assertEquals("SOF-F9PP-CA6Q-789Q-JSXB", Identity.normalizeNumber("sof f9pp ca6q 789q jsxb"))
         assertEquals("SOF-F9PP-CA6Q-789Q-JSXB", Identity.normalizeNumber("F9PPCA6Q789QJSXB"))
         // «похожие» буквы, которые люди путают с цифрами
-        assertEquals("SOF-1000-0000-0000-0000", Identity.normalizeNumber("SOF-OOOO-OOOO-OOOO-OOOO"))
+        assertEquals("SOF-0000-0000-0000-0000", Identity.normalizeNumber("SOF-OOOO-OOOO-OOOO-OOOO"))
         assertEquals("SOF-1111-1111-1111-1111", Identity.normalizeNumber("SOF-IIII-LLLL-IIII-LLLL"))
     }
 
