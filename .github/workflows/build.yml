@@ -153,6 +153,7 @@ jobs:
           Copy-Item README.md publish/README.md -Force
           Copy-Item docs/SETUP_PUSH.md publish/SETUP_PUSH.md -Force
           Copy-Item docs/SECURITY.md publish/SECURITY.md -Force
+          Copy-Item docs/FREE_SERVERS.md publish/FREE_SERVERS.md -Force
           Compress-Archive -Path publish/* -DestinationPath "SoF-windows-build-${{ needs.prepare.outputs.number }}.zip"
           Get-ChildItem *.zip | Format-Table Name,Length
       - uses: actions/upload-artifact@v4
