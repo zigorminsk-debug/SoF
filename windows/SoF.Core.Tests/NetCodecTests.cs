@@ -102,4 +102,31 @@ public class NetCodecTests
         Assert.DoesNotContain("ABCD", topic);
         Assert.Equal(topic, Rendezvous.TopicFor(number));
     }
+
+    [Fact]
+    public void NormalizeNumberAcceptsHumanInput()
+    {
+        Assert.Equal("SOF-F9PP-CA6Q-789Q-JSXB", Identity.NormalizeNumber("sof f9pp ca6q 789q jsxb"));
+        Assert.Equal("SOF-F9PP-CA6Q-789Q-JSXB", Identity.NormalizeNumber("F9PPCA6Q789QJSXB"));
+        Assert.Equal("SOF-1111-1111-1111-1111", Identity.NormalizeNumber("SOF-IIII-LLLL-IIII-LLLL"));
+        Assert.Null(Identity.NormalizeNumber("+375291234567"));
+        Assert.Null(Identity.NormalizeNumber("SOF-1234-5678-9012-345Z"));
+        var identity = Identity.Generate();
+        Assert.Equal(identity.Number, Identity.NormalizeNumber(identity.Number));
+    }
+
+    [Fact]
+    public void CallInviteCarriesMediaAddress()
+    {
+        var json = Protocol.ParseJson(Protocol.CallInvite("call-1", 51234, "203.0.113.7", "192.168.1.5"));
+        Assert.Equal("call-1", json.Str("callId"));
+        Assert.Equal(51234, json.Int("mediaPort"));
+        Assert.Equal("203.0.113.7", json.Str("mh"));
+        Assert.Equal("192.168.1.5", json.Str("mh2"));
+
+        // без STUN хост пустой — собеседник берёт адрес из своего канала
+        var fallback = Protocol.ParseJson(Protocol.CallInvite("call-2", 47545));
+        Assert.Equal(string.Empty, fallback.Str("mh"));
+        Assert.Equal(47545, fallback.Int("mediaPort"));
+    }
 }

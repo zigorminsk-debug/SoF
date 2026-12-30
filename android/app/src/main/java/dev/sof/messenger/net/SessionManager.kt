@@ -117,10 +117,13 @@ class SessionManager(
         var localPort: Int,
         var remotePort: Int,
         var remoteHost: String = "",
-        val mediaSend: ByteArray = ByteArray(32),
-        val mediaRecv: ByteArray = ByteArray(32),
-        val mediaIv: ByteArray = ByteArray(8),
-        val signal: (Int, ByteArray) -> Unit = { _, _ -> }
+        var remoteHostAlt: String = "",
+        var mediaSend: ByteArray = ByteArray(32),
+        var mediaRecv: ByteArray = ByteArray(32),
+        var mediaIv: ByteArray = ByteArray(8),
+        var signal: (Int, ByteArray) -> Unit = { _, _ -> },
+        var answeredAt: Long = 0L,
+        var notified: Boolean = false
     )
 
     /** Куда отправлять кадры: прямой канал или free-сервер. */
@@ -786,59 +789,223 @@ class SessionManager(
 
     // ---- звонки --------------------------------------------------------------
 
+    /**
+     * Исходящий звонок по номеру. Карточка собеседника не обязательна: если ключа ещё нет,
+     * отправляем через free-сервер «probe» (номер + наш ключ) и ждём зашифрованный «intro».
+     * Так позвонить может каждый, кто знает номер, в обе стороны.
+     */
     fun startCall(peer: String): String? {
-        val contact = store.contact(peer) ?: return null
-        if (activeCall != null) return null
-        val ctx = sessionCtxOrNull(contact) ?: cloudCtx(contact)
-        if (ctx == null) {
-            listener.onCallState("failed")
-            Logx.i("call", "нет канала с $peer — звонок невозможен")
+        val number = Identity.normalizeNumber(peer) ?: store.contact(peer)?.number ?: return null
+        if (number == identity.number) {
+            Logx.i("call", "нельзя позвонить самому себе")
             return null
         }
+        if (activeCall != null) {
+            Logx.i("call", "уже есть активный звонок")
+            return null
+        }
+        val contact = store.contact(number) ?: Contact(number = number).also { store.upsertContact(it) }
+        val callId = randomId()
+        val direct = contact.publicKeyHex.isNotEmpty() && placeCall(contact, callId)
+        if (!direct) {
+            // ключа нет (или нет канала и free-сервера): сначала «знакомство» по номеру
+            activeCall = CallState(number, callId, true, 0, 0)
+            listener.onCallState("outgoing")
+            watchUnansweredCall(callId)
+        }
+        probePeer(number, callId)
+        return callId
+    }
+
+    /** Открывает медиа-канал и отправляет приглашение. true — приглашение ушло. */
+    private fun placeCall(contact: Contact, callId: String): Boolean {
+        val ctx = sessionCtxOrNull(contact) ?: cloudCtx(contact) ?: return false
         val engine = AudioEngine()
         val localPort = try {
-            engine.open(settings.udpPort, ctx.mediaSend, ctx.mediaRecv, ctx.mediaIv)
+            engine.open(settings.udpPort, ctx.mediaSend, ctx.mediaRecv, ctx.mediaIv, mediaStunServers(ctx))
         } catch (e: Exception) {
             Logx.i("call", "аудио не открылось: ${e.message}")
             engine.close()
-            return null
+            return false
         }
         audio = engine
-        val callId = randomId()
-        val call = CallState(peer, callId, true, localPort, 0, ctx.host, ctx.mediaSend, ctx.mediaRecv, ctx.mediaIv, ctx.out)
+        val call = activeCall ?: CallState(contact.number, callId, true, localPort, 0)
+        call.localPort = localPort
+        call.remoteHost = ctx.host
+        call.mediaSend = ctx.mediaSend
+        call.mediaRecv = ctx.mediaRecv
+        call.mediaIv = ctx.mediaIv
+        call.signal = ctx.out
         activeCall = call
-        try {
-            ctx.out(FrameType.CALL_INVITE, Protocol.callInvite(callId, localPort))
-        } catch (e: Exception) {
+        val advertised = advertisedMedia(engine)
+        if (!sendInvite(ctx, call, advertised)) {
             endCall("не удалось отправить приглашение")
-            return null
+            return false
         }
-        Logx.i("call", "звонок $peer через ${ctx.transport}, медиа UDP $localPort -> ${ctx.host}")
         listener.onCallState("outgoing")
-        return callId
+        watchUnansweredCall(callId)
+        Logx.i(
+            "call",
+            "звонок ${contact.number} через ${ctx.transport}: медиа UDP $localPort, " +
+                "для собеседника ${advertised.first}:${advertised.second}"
+        )
+        return true
+    }
+
+    private fun sendInvite(ctx: PeerCtx, call: CallState, advertised: Triple<String, Int, String>): Boolean {
+        val payload = Protocol.callInvite(call.callId, advertised.second, advertised.first, advertised.third)
+        return try {
+            ctx.out(FrameType.CALL_INVITE, payload)
+            pushCall(call.peer, payload)
+            true
+        } catch (e: Exception) {
+            Logx.i("call", "приглашение не ушло: ${e.message}")
+            pushCall(call.peer, payload)
+            false
+        }
+    }
+
+    /** (host, port, запасной host) — что сообщить собеседнику, чтобы он слал медиа нам. */
+    private fun advertisedMedia(engine: AudioEngine): Triple<String, Int, String> {
+        val external = engine.externalEndpoint()
+        val lan = localAddresses().firstOrNull()
+        return if (external != null) {
+            Triple(external.host, external.port, lan ?: "")
+        } else {
+            // без STUN собеседник возьмёт наш адрес из своего канала (LAN/прямой)
+            Triple("", engine.localPort, lan ?: "")
+        }
+    }
+
+    private fun mediaStunServers(ctx: PeerCtx): List<String> =
+        if (ctx.transport == "LAN") emptyList() else settings.stunList()
+
+    private fun mediaDestinations(call: CallState): List<Pair<String, Int>> {
+        val list = mutableListOf<Pair<String, Int>>()
+        if (call.remoteHost.isNotBlank() && call.remotePort > 0) list.add(call.remoteHost to call.remotePort)
+        if (call.remoteHostAlt.isNotBlank() && call.remotePort > 0) list.add(call.remoteHostAlt to call.remotePort)
+        val offer = offerHost(call.peer)
+        if (offer.isNotBlank() && call.remotePort > 0) list.add(offer to call.remotePort)
+        return list.distinct()
+    }
+
+    /** «Знакомство» по номеру через free-сервер. */
+    private fun probePeer(number: String, callId: String) {
+        val rz = rendezvous
+        if (rz == null || !rz.isConnected) {
+            Logx.i("call", "free-сервер недоступен — звонок возможен только при известном канале")
+            if (activeCall?.callId == callId && activeCall?.remotePort == 0) {
+                endCall("нет канала и нет free-сервера")
+            }
+            return
+        }
+        if (!rz.publishProbe(number, callId)) Logx.i("call", "probe для $number не опубликован")
+    }
+
+    /** Нас нашли по номеру: запоминаем ключ, отвечаем зашифрованным intro и звоним. */
+    private fun onCallProbe(from: String, publicKeyHex: String, name: String, callId: String) {
+        val peerPublic = try {
+            Crypto.unhex(publicKeyHex)
+        } catch (e: Exception) {
+            return
+        }
+        if (peerPublic.size != 65) return
+        if (Identity.numberFor(peerPublic) != from) {
+            Logx.i("call", "probe: ключ не порождает номер $from — игнорирую")
+            return
+        }
+        val contact = store.contact(from) ?: Contact(number = from)
+        contact.publicKeyHex = publicKeyHex
+        if (name.isNotBlank()) contact.name = name
+        store.upsertContact(contact)
+        // отвечаем зашифрованным intro — теперь вызывающий знает наш ключ
+        rendezvous?.publishSealedTo(
+            from,
+            publicKeyHex,
+            linkedMapOf(
+                "t" to "intro",
+                "n" to identity.number,
+                "nm" to displayName,
+                "ts" to System.currentTimeMillis()
+            )
+        )
+        val current = activeCall
+        if (current != null) {
+            if (current.peer != from || current.callId != callId) {
+                Logx.i("call", "занято: уже звонок с ${current.peer}")
+                val ctx = cloudCtx(contact)
+                try {
+                    ctx?.out(FrameType.CALL_REJECT, Protocol.callReject(callId, "busy"))
+                } catch (e: Exception) {
+                    // игнорируем
+                }
+            }
+            return
+        }
+        if (callId.isBlank()) return
+        val ring = CallState(from, callId, false, 0, 0)
+        val ctx = cloudCtx(contact)
+        if (ctx != null) {
+            ring.mediaSend = ctx.mediaSend
+            ring.mediaRecv = ctx.mediaRecv
+            ring.mediaIv = ctx.mediaIv
+            ring.signal = ctx.out
+            ring.remoteHost = ctx.host
+        }
+        ring.notified = true
+        activeCall = ring
+        listener.onIncomingCall(from, callId)
+        listener.onCallState("incoming")
+        Logx.i("call", "входящий звонок от $from (по номеру, через free-сервер)")
+    }
+
+    /** Вызывающий получил наш ключ — можно открывать медиа и слать приглашение. */
+    private fun onPeerIntro(from: String, publicKeyHex: String, name: String) {
+        val peerPublic = try {
+            Crypto.unhex(publicKeyHex)
+        } catch (e: Exception) {
+            return
+        }
+        if (peerPublic.size != 65 || Identity.numberFor(peerPublic) != from) {
+            Logx.i("call", "intro: ключ не порождает номер $from")
+            return
+        }
+        val contact = store.contact(from) ?: Contact(number = from)
+        contact.publicKeyHex = publicKeyHex
+        if (name.isNotBlank()) contact.name = name
+        store.upsertContact(contact)
+        val call = activeCall ?: return
+        if (call.peer != from || !call.outgoing) return
+        if (call.remotePort != 0) return // приглашение уже отправлено
+        Logx.i("call", "ключ $from получен — поднимаю медиа-канал")
+        if (!placeCall(contact, call.callId)) endCall("не удалось установить канал")
     }
 
     fun acceptCall() {
         val call = activeCall ?: return
         val engine = AudioEngine()
         val localPort = try {
-            engine.open(settings.udpPort, call.mediaSend, call.mediaRecv, call.mediaIv)
+            engine.open(settings.udpPort, call.mediaSend, call.mediaRecv, call.mediaIv, settings.stunList())
         } catch (e: Exception) {
             Logx.i("call", "аудио не открылось: ${e.message}")
             engine.close()
             endCall("нет доступа к микрофону")
             return
         }
-        engine.connect(call.remoteHost, call.remotePort)
+        val destinations = mediaDestinations(call)
+        engine.connect(destinations)
         audio = engine
         call.localPort = localPort
+        call.answeredAt = System.currentTimeMillis()
+        val advertised = advertisedMedia(engine)
         try {
-            call.signal(FrameType.CALL_ACCEPT, Protocol.callAccept(call.callId, localPort))
+            call.signal(FrameType.CALL_ACCEPT, Protocol.callAccept(call.callId, advertised.second, advertised.first, advertised.third))
         } catch (e: Exception) {
             endCall("не удалось принять звонок")
             return
         }
         listener.onCallState("active")
+        Logx.i("call", "разговор с ${call.peer}: медиа UDP $localPort -> $destinations")
     }
 
     fun rejectCall() {
@@ -865,17 +1032,117 @@ class SessionManager(
         val json = Protocol.parseJson(plain)
         val callId = json.str("callId")
         val mediaPort = json.anInt("mediaPort")
-        activeCall = CallState(ctx.number, callId, false, 0, mediaPort, ctx.host, ctx.mediaSend, ctx.mediaRecv, ctx.mediaIv, ctx.out)
-        listener.onIncomingCall(ctx.number, callId)
+        val mediaHost = json.str("mh")
+        val altHost = json.str("mh2")
+        val existing = activeCall
+        if (existing != null && (existing.callId != callId || existing.peer != ctx.number)) {
+            Logx.i("call", "занято: ${ctx.number} звонит, но идёт звонок с ${existing.peer}")
+            try {
+                ctx.out(FrameType.CALL_REJECT, Protocol.callReject(callId, "busy"))
+            } catch (e: Exception) {
+                // игнорируем
+            }
+            return
+        }
+        applyInvite(ctx.number, callId, mediaPort, mediaHost, altHost, ctx)
+        val target = activeCall
+        if (target != null && !target.notified) {
+            target.notified = true
+            listener.onIncomingCall(ctx.number, callId)
+        }
+        listener.onCallState("incoming")
+        Logx.i("call", "входящий звонок от ${ctx.number}, медиа -> ${mediaHost.ifBlank { ctx.host }}:$mediaPort")
+    }
+
+    /** Заполняет CallState из приглашения и переключает медиа-ключи на этот канал. */
+    private fun applyInvite(
+        peer: String,
+        callId: String,
+        mediaPort: Int,
+        mediaHost: String,
+        altHost: String,
+        ctx: PeerCtx?
+    ) {
+        val call = activeCall
+        val target = if (call != null && call.callId == callId) call else CallState(peer, callId, false, 0, 0)
+        target.remotePort = mediaPort
+        target.remoteHost = if (mediaHost.isNotBlank()) mediaHost else (ctx?.host ?: "")
+        target.remoteHostAlt = altHost
+        if (ctx != null) {
+            target.mediaSend = ctx.mediaSend
+            target.mediaRecv = ctx.mediaRecv
+            target.mediaIv = ctx.mediaIv
+            target.signal = ctx.out
+        }
+        activeCall = target
+    }
+
+    /** Звонок пришёл пушем (приложение спало): кольцо без предварительного «знакомства». */
+    private fun ringFromInvite(from: String, invite: Map<String, Any?>, publicKeyHex: String) {
+        if (activeCall != null) {
+            Logx.i("call", "занято, пуш-звонок от $from отклонён")
+            return
+        }
+        val contact = store.contact(from) ?: Contact(number = from)
+        if (publicKeyHex.isNotBlank()) contact.publicKeyHex = publicKeyHex
+        store.upsertContact(contact)
+        val ctx = cloudCtx(contact)
+        applyInvite(
+            from,
+            invite.str("callId"),
+            invite.anInt("mediaPort"),
+            invite.str("mh"),
+            invite.str("mh2"),
+            ctx
+        )
+        activeCall?.notified = true
+        listener.onIncomingCall(from, invite.str("callId"))
+        listener.onCallState("incoming")
+        Logx.i("call", "входящий звонок от $from (разбужены пушем)")
+    }
+
+    /** Побудка спящего собеседника: пуш несёт зашифрованное приглашение. */
+    private fun pushCall(peer: String, invitePayload: ByteArray) {
+        val sender = fcmSender ?: return
+        val contact = store.contact(peer) ?: return
+        if (contact.fcmToken.isBlank() || contact.publicKeyHex.isEmpty()) return
+        val envelope = sealMailbox(contact, invitePayload) ?: return
+        if (Json.write(envelope).length > PUSH_MAX_ENVELOPE) return
+        val data = Protocol.knockData(identity.number, displayName, envelope, contact.endpoints)
+        val ok = sender.sendKnock(contact.fcmToken, data)
+        Logx.i("push", "побудка-звонок для $peer: ${if (ok) "отправлена" else "не удалась"}")
+    }
+
+    /** Если за 45 секунд никто не взял трубку — завершаем, чтобы «звонок» не висел вечно. */
+    private fun watchUnansweredCall(callId: String) {
+        spawn("sof-call-watch-$callId") {
+            val deadline = System.currentTimeMillis() + 45000
+            while (running && System.currentTimeMillis() < deadline) {
+                Thread.sleep(500)
+                val call = activeCall ?: return@spawn
+                if (call.callId != callId) return@spawn
+                if (call.answeredAt > 0) return@spawn
+            }
+            val call = activeCall ?: return@spawn
+            if (call.callId == callId && call.answeredAt == 0L) endCall("нет ответа")
+        }
     }
 
     private fun onCallAccept(ctx: PeerCtx, plain: ByteArray) {
         val call = activeCall ?: return
         val json = Protocol.parseJson(plain)
+        val callId = json.str("callId")
+        if (callId.isNotBlank() && callId != call.callId) return
         call.remotePort = json.anInt("mediaPort")
-        if (ctx.host.isNotBlank()) call.remoteHost = ctx.host
-        audio?.connect(call.remoteHost, call.remotePort)
+        val host = json.str("mh")
+        if (host.isNotBlank()) call.remoteHost = host
+        val alt = json.str("mh2")
+        if (alt.isNotBlank()) call.remoteHostAlt = alt
+        if (call.remoteHost.isBlank()) call.remoteHost = ctx.host
+        call.answeredAt = System.currentTimeMillis()
+        audio?.connect(mediaDestinations(call))
         listener.onCallState("active")
+        Logx.i("call", "собеседник принял: медиа -> ${mediaDestinations(call)}")
     }
 
     private fun endCall(reason: String) {
@@ -1016,7 +1283,16 @@ class SessionManager(
         data["blob"]?.let { blob ->
             try {
                 val envelope = Json.parse(blob).asObj()
-                acceptMailbox(envelope, "push")
+                val opened = Mailbox.open(identity, envelope)
+                val invite = opened?.let { Protocol.parseJson(it.second) }
+                // Пуш может нести приглашение в звонок: тогда сразу звоним, а не «читаем сообщение».
+                if (opened != null && invite != null && invite.str("callId").isNotBlank() &&
+                    invite.anInt("mediaPort") > 0 && invite.str("body").isBlank()
+                ) {
+                    ringFromInvite(opened.first, invite, envelope.str("pub"))
+                } else {
+                    acceptMailbox(envelope, "push")
+                }
             } catch (e: Exception) {
                 Logx.i("push", "плохой blob: ${e.message}")
             }
@@ -1132,6 +1408,8 @@ class SessionManager(
             brokers = brokers,
             stunServers = settings.stunList(),
             onOffer = { from, candidates -> onPeerOffer(from, candidates) },
+            onProbe = { from, publicKeyHex, name, callId -> onCallProbe(from, publicKeyHex, name, callId) },
+            onIntro = { from, publicKeyHex, name -> onPeerIntro(from, publicKeyHex, name) },
             onFrame = { from, type, payload -> onCloudFrame(from, type, payload) },
             onCallSignal = { from, signal -> onCloudCall(from, signal) },
             log = { line -> Logx.i("rz", line) }
@@ -1229,6 +1507,23 @@ class SessionManager(
     }
 
     fun connectedPeers(): List<String> = sessions.values.filter { it.alive }.map { it.number }
+
+    private fun localAddresses(): List<String> {
+        val result = mutableListOf<String>()
+        try {
+            for (networkInterface in java.net.NetworkInterface.getNetworkInterfaces()) {
+                if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                for (address in networkInterface.inetAddresses) {
+                    if (address is java.net.Inet4Address && !address.isLoopbackAddress) {
+                        address.hostAddress?.let { result.add(it) }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Logx.i("net", "localAddresses: ${e.message}")
+        }
+        return result
+    }
 
     private fun randomId(): String = Crypto.hex(Crypto.randomBytes(8))
 

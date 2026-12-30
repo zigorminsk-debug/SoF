@@ -104,6 +104,60 @@ object Stun {
         }
     }
 
+    /**
+     * Спрашивает STUN через уже открытый сокет — это единственный способ узнать внешний порт
+     * именно медиа-канала: NAT часто выдаёт другой порт, чем у TCP-сессии, и звонок «в одну
+     * сторону» получается как раз из-за этого.
+     */
+    fun query(server: String, socket: DatagramSocket, timeoutMs: Int = 900): Endpoint? {
+        val host = server.substringBeforeLast(':')
+        val port = server.substringAfterLast(':').toIntOrNull() ?: 3478
+        val previousTimeout = try {
+            socket.soTimeout
+        } catch (e: Exception) {
+            0
+        }
+        return try {
+            socket.soTimeout = timeoutMs
+            val request = buildBindingRequest(Crypto.randomBytes(12))
+            socket.send(DatagramPacket(request, request.size, InetSocketAddress(host, port)))
+            val buffer = ByteArray(1024)
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                val response = DatagramPacket(buffer, buffer.size)
+                socket.receive(response)
+                val data = buffer.copyOfRange(0, response.length)
+                // ответ может быть не от STUN (в сокет летят медиа-пакеты) — просто пропускаем
+                if (data.size >= 20 && data[0] == 0.toByte() && data[1] == 0x01.toByte()) {
+                    return parseBindingResponse(data, socket.localPort)
+                }
+            }
+            null
+        } catch (e: Exception) {
+            Logx.i("stun", "$server через медиа-сокет: ${e.message}")
+            null
+        } finally {
+            try {
+                socket.soTimeout = previousTimeout
+            } catch (e: Exception) {
+                // сокет уже закрыт
+            }
+        }
+    }
+
+    /** Первый удачный STUN-ответ через конкретный сокет (для медиа-канала). */
+    fun discoverWith(socket: DatagramSocket, servers: List<String> = DEFAULT_SERVERS): Endpoint? {
+        for (server in servers) {
+            val endpoint = query(server, socket)
+            if (endpoint != null) {
+                Logx.i("stun", "медиа-канал: внешний адрес $endpoint")
+                return endpoint
+            }
+        }
+        Logx.i("stun", "медиа-канал: внешний адрес неизвестен (STUN не ответил)")
+        return null
+    }
+
     /** Первый успешный ответ среди бесплатных серверов. */
     fun discover(servers: List<String> = DEFAULT_SERVERS): Endpoint? {
         for (server in servers) {

@@ -148,7 +148,7 @@ class ChatActivity : AppCompatActivity(), SofRuntime.Observer {
     private fun startCall() {
         val callId = SofRuntime.sessionManager.startCall(peer)
         if (callId == null) {
-            toast("Нет прямого канала: звонок возможен только при прямом соединении")
+            toast("Не удалось позвонить: занято, нет канала и не удалось познакомиться по номеру")
             return
         }
         startActivity(Intent(this, CallActivity::class.java).putExtra(CallActivity.EXTRA_CALL_ID, callId))

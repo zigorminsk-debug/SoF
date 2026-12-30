@@ -10,6 +10,7 @@ import android.media.MediaRecorder
 import dev.sof.messenger.core.Adpcm
 import dev.sof.messenger.core.Crypto
 import dev.sof.messenger.core.Logx
+import dev.sof.messenger.core.Stun
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -39,6 +40,18 @@ class AudioEngine {
     @Volatile
     private var remotePort = 0
 
+    /** Все известные адреса собеседника: если по первому ничего не приходит — пробуем следующий. */
+    @Volatile
+    private var destinations: List<Pair<String, Int>> = emptyList()
+
+    private var destIndex = 0
+    private var lastSwitchAt = 0L
+
+    @Volatile
+    private var receivedAny = false
+
+    private var external: Stun.Endpoint? = null
+
     private var sendKey: ByteArray = ByteArray(32)
     private var recvKey: ByteArray = ByteArray(32)
     private var ivPrefix: ByteArray = ByteArray(8)
@@ -53,7 +66,13 @@ class AudioEngine {
 
     /** Занимает UDP-порт и готовит микрофон/динамик. Возвращает фактический локальный порт. */
     @SuppressLint("MissingPermission")
-    fun open(preferredPort: Int, mediaSend: ByteArray, mediaRecv: ByteArray, ivPrefix: ByteArray): Int {
+    fun open(
+        preferredPort: Int,
+        mediaSend: ByteArray,
+        mediaRecv: ByteArray,
+        ivPrefix: ByteArray,
+        stunServers: List<String> = emptyList()
+    ): Int {
         close()
         this.sendKey = mediaSend
         this.recvKey = mediaRecv
@@ -70,6 +89,9 @@ class AudioEngine {
         }
         socket = ds
         localPort = ds.localPort
+        // Внешний адрес узнаём ИМЕННО этим сокетом: NAT может дать другой порт, и тогда
+        // собеседник слал бы медиа «в никуда» (звонок слышно только в одну сторону).
+        if (stunServers.isNotEmpty()) external = Stun.discoverWith(ds, stunServers)
         running = true
 
         try {
@@ -127,14 +149,45 @@ class AudioEngine {
         return localPort
     }
 
-    fun connect(host: String, port: Int) {
-        try {
-            remoteAddress = InetAddress.getByName(host)
-            remotePort = port
-            Logx.i("audio", "медиа -> $host:$port")
-        } catch (e: Exception) {
-            Logx.i("audio", "connect: ${e.message}")
+    fun connect(host: String, port: Int) = connect(listOf(host to port))
+
+    /** Список адресов собеседника по приоритету: первый — основной, остальные — резерв. */
+    fun connect(hosts: List<Pair<String, Int>>) {
+        val usable = hosts.filter { it.first.isNotBlank() && it.second > 0 }
+        if (usable.isEmpty()) {
+            Logx.i("audio", "connect: нет пригодных адресов")
+            return
         }
+        destinations = usable
+        destIndex = 0
+        lastSwitchAt = System.currentTimeMillis()
+        applyDestination(usable[0])
+        Logx.i("audio", "медиа -> ${usable.joinToString { "${it.first}:${it.second}" }}")
+    }
+
+    /** Внешний адрес медиа-сокета (STUN), если удалось узнать. */
+    fun externalEndpoint(): Stun.Endpoint? = external
+
+    private fun applyDestination(destination: Pair<String, Int>) {
+        try {
+            remoteAddress = InetAddress.getByName(destination.first)
+            remotePort = destination.second
+        } catch (e: Exception) {
+            Logx.i("audio", "адрес ${destination.first}: ${e.message}")
+        }
+    }
+
+    /** Пока не получили ни одного пакета — каждые 2.5 с пробуем следующий адрес. */
+    private fun rotateDestinationIfSilent() {
+        if (receivedAny) return
+        val list = destinations
+        if (list.size < 2) return
+        if (System.currentTimeMillis() - lastSwitchAt < 2500) return
+        destIndex = (destIndex + 1) % list.size
+        lastSwitchAt = System.currentTimeMillis()
+        val next = list[destIndex]
+        applyDestination(next)
+        Logx.i("audio", "медиа -> резервный адрес ${next.first}:${next.second}")
     }
 
     fun close() {
@@ -165,6 +218,9 @@ class AudioEngine {
         socket = null
         remoteAddress = null
         remotePort = 0
+        destinations = emptyList()
+        receivedAny = false
+        external = null
         captureThread = null
         receiveThread = null
     }
@@ -180,6 +236,7 @@ class AudioEngine {
                 -1
             }
             if (read <= 0) continue
+            rotateDestinationIfSilent()
             val target = remoteAddress
             val port = remotePort
             if (target == null || port == 0) continue
@@ -212,6 +269,7 @@ class AudioEngine {
                 if (sequence <= lastReceived && lastReceived - sequence < 128) continue // простой антиреплей
                 lastReceived = sequence
                 val plain = open(sequence, sealed) ?: continue
+                receivedAny = true
                 val samples = Adpcm.decode(plain, pcm, state)
                 if (samples > 0) track?.write(pcm, 0, samples)
             } catch (e: Exception) {

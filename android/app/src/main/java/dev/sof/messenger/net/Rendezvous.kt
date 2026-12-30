@@ -11,6 +11,7 @@ import dev.sof.messenger.core.aLong
 import dev.sof.messenger.core.anInt
 import dev.sof.messenger.core.asObj
 import dev.sof.messenger.core.str
+import dev.sof.messenger.core.Identity
 import dev.sof.messenger.data.Contact
 
 /**
@@ -32,6 +33,8 @@ class Rendezvous(
     private val brokers: List<String>,
     private val stunServers: List<String> = Stun.DEFAULT_SERVERS,
     private val onOffer: (from: String, candidates: List<Candidate>) -> Unit,
+    private val onProbe: (from: String, publicKeyHex: String, name: String, callId: String) -> Unit,
+    private val onIntro: (from: String, publicKeyHex: String, name: String) -> Unit,
     private val onFrame: (from: String, frameType: Int, payload: ByteArray) -> Unit,
     private val onCallSignal: (from: String, signal: Map<String, Any?>) -> Unit,
     private val log: (String) -> Unit
@@ -143,23 +146,57 @@ class Rendezvous(
     fun sendCallSignal(contact: Contact, signal: Map<String, Any?>): Boolean =
         publishSealed(contact, linkedMapOf("t" to "call") + signal)
 
-    private fun publishSealed(contact: Contact, inner: Map<String, Any?>): Boolean {
+    private fun publishSealed(contact: Contact, inner: Map<String, Any?>): Boolean =
+        publishSealedTo(contact.number, contact.publicKeyHex, inner)
+
+    /** Зашифрованное сообщение на известный публичный ключ (ответ на probe, intro). */
+    fun publishSealedTo(number: String, peerPublicHex: String, inner: Map<String, Any?>): Boolean {
         val active = client ?: return false
         if (!active.connected) return false
         val peerPublic = try {
-            Crypto.unhex(contact.publicKeyHex)
+            Crypto.unhex(peerPublicHex)
         } catch (e: Exception) {
             return false
         }
         if (peerPublic.size != 65) return false
+        if (Identity.numberFor(peerPublic) != number) {
+            log("publishSealedTo: ключ не соответствует номеру $number")
+            return false
+        }
         return try {
-            val keys = Mailbox.keys(identity, peerPublic, identity.number, contact.number)
+            val keys = Mailbox.keys(identity, peerPublic, identity.number, number)
             val envelope = Mailbox.seal(keys, identity, Json.write(inner).toByteArray(Charsets.UTF_8))
-            val ok = active.publish(topicFor(contact.number), Json.write(envelope).toByteArray(Charsets.UTF_8), qos = 1)
-            if (!ok) log("не удалось опубликовать для ${contact.number}")
+            val ok = active.publish(topicFor(number), Json.write(envelope).toByteArray(Charsets.UTF_8), qos = 1)
+            if (!ok) log("не удалось опубликовать для $number")
             ok
         } catch (e: Exception) {
             log("publish: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * «Знакомство» открытым текстом: вызывающий может знать только номер, а номер — это хеш ключа.
+     * В сообщении наш номер, наш публичный ключ и callId; получатель проверит, что ключ
+     * действительно порождает номер (подделать чужой номер без ключа нельзя).
+     */
+    fun publishProbe(number: String, callId: String): Boolean {
+        val active = client ?: return false
+        if (!active.connected) return false
+        val message = Json.write(
+            linkedMapOf(
+                "t" to "probe",
+                "n" to identity.number,
+                "nm" to displayName(),
+                "pub" to Crypto.hex(identity.publicBytes),
+                "callId" to callId,
+                "ts" to System.currentTimeMillis()
+            )
+        )
+        return try {
+            active.publish(topicFor(number), message.toByteArray(Charsets.UTF_8), qos = 1)
+        } catch (e: Exception) {
+            log("probe: ${e.message}")
             false
         }
     }
@@ -203,7 +240,28 @@ class Rendezvous(
 
     private fun handleMessage(payload: ByteArray) {
         try {
-            val envelope = Json.parse(String(payload, Charsets.UTF_8)).asObj()
+            val raw = String(payload, Charsets.UTF_8)
+            val head = Json.parse(raw).asObj()
+            if (head.str("t") == "probe") {
+                val number = head.str("n")
+                val publicHex = head.str("pub")
+                val publicBytes = try {
+                    Crypto.unhex(publicHex)
+                } catch (e: Exception) {
+                    null
+                }
+                if (publicBytes == null || publicBytes.size != 65) {
+                    log("probe: плохой ключ")
+                    return
+                }
+                if (Identity.numberFor(publicBytes) != number) {
+                    log("probe: ключ не порождает номер $number — отбрасываю")
+                    return
+                }
+                onProbe(number, publicHex, head.str("nm"), head.str("callId"))
+                return
+            }
+            val envelope = Json.parse(raw).asObj()
             val opened = Mailbox.open(identity, envelope) ?: run {
                 log("конверт не расшифровался (чужой?)")
                 return
@@ -230,6 +288,7 @@ class Rendezvous(
                     }
                     onFrame(from, frameType, data)
                 }
+                "intro" -> onIntro(from, envelope.str("pub"), inner.str("nm"))
                 "call" -> onCallSignal(from, inner)
                 else -> log("неизвестный тип сообщения: ${inner.str("t")}")
             }

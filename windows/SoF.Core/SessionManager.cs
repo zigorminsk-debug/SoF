@@ -798,7 +798,7 @@ public sealed class SessionManager : IDisposable
         if (!_sessions.TryGetValue(call.Peer, out var session)) return;
         var engine = _audioFactory();
         var localPort = engine.Open(0, session.Secure.MediaSendKey, session.Secure.MediaRecvKey, session.Secure.MediaIvPrefix);
-        engine.Connect(session.RemoteHost, call.RemotePort);
+        engine.Connect(string.IsNullOrEmpty(call.RemoteHost) ? session.RemoteHost : call.RemoteHost, call.RemotePort);
         _audio = engine;
         call.LocalPort = localPort;
         try
@@ -840,6 +840,7 @@ public sealed class SessionManager : IDisposable
     private void OnCallInvite(PeerSession session, byte[] plain)
     {
         var json = Protocol.ParseJson(plain);
+        var mediaHost = json.Str("mh");
         _activeCall = new CallState
         {
             Peer = session.Number,
@@ -847,7 +848,7 @@ public sealed class SessionManager : IDisposable
             Outgoing = false,
             LocalPort = 0,
             RemotePort = json.Int("mediaPort"),
-            RemoteHost = session.RemoteHost
+            RemoteHost = string.IsNullOrEmpty(mediaHost) ? session.RemoteHost : mediaHost
         };
         IncomingCall?.Invoke(session.Number, _activeCall.CallId);
     }
@@ -858,7 +859,10 @@ public sealed class SessionManager : IDisposable
         if (call is null) return;
         var json = Protocol.ParseJson(plain);
         call.RemotePort = json.Int("mediaPort");
-        _audio?.Connect(session.RemoteHost, call.RemotePort);
+        var mediaHost = json.Str("mh");
+        if (!string.IsNullOrEmpty(mediaHost)) call.RemoteHost = mediaHost;
+        if (string.IsNullOrEmpty(call.RemoteHost)) call.RemoteHost = session.RemoteHost;
+        _audio?.Connect(call.RemoteHost, call.RemotePort);
         CallStateChanged?.Invoke("active");
     }
 

@@ -96,6 +96,27 @@ public sealed class Identity
         return FromKeys(Crypto.UnB64(json.Str("priv")), Crypto.Unhex(json.Str("pub")));
     }
 
+    private const string NumberAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+    /// <summary>
+    /// Приводит введённое руками значение к каноническому номеру SOF-XXXX-XXXX-XXXX-XXXX.
+    /// Принимает пробелы, дефисы, нижний регистр, префикс SOF и «похожие» буквы (O/I/L/U).
+    /// </summary>
+    public static string NormalizeNumber(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var raw = text.Trim().ToUpperInvariant();
+        if (raw.StartsWith("SOF")) raw = raw[3..];
+        raw = raw.Replace(" ", "").Replace("-", "").Replace("_", "")
+            .Replace("O", "0").Replace("I", "1").Replace("L", "1").Replace("U", "V");
+        if (raw.Length != 16) return null;
+        foreach (var c in raw)
+        {
+            if (NumberAlphabet.IndexOf(c) < 0) return null;
+        }
+        return "SOF-" + string.Join("-", Enumerable.Range(0, 4).Select(i => raw.Substring(i * 4, 4)));
+    }
+
     public static string NumberFor(byte[] publicBytes)
     {
         var digest = Crypto.Sha256(publicBytes)[..10];

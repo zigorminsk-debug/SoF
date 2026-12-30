@@ -163,6 +163,23 @@ object SofRuntime : SessionManager.Listener {
 
     fun contacts(): List<Contact> = store.contacts().sortedBy { it.name.lowercase() }
 
+    /**
+     * Позвонить по номеру. Карточка не нужна: ключ собеседника узнаётся через free-сервер
+     * («probe» → зашифрованный «intro»), потому что номер — это хеш ключа.
+     * Возвращает callId или null, если номер некорректный/уже идёт звонок.
+     */
+    fun callNumber(numberText: String): String? {
+        val number = Identity.normalizeNumber(numberText)
+        if (number == null) {
+            Logx.i("call", "некорректный номер: $numberText")
+            return null
+        }
+        return sessionManager.startCall(number)
+    }
+
+    /** Нормализованный номер для UI (или null, если ввод не похож на номер SoF). */
+    fun normalizeNumber(numberText: String): String? = Identity.normalizeNumber(numberText)
+
     fun safetyCode(contact: Contact): String? {
         if (contact.publicKeyHex.isBlank()) return null
         return try {

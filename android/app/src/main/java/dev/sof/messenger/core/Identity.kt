@@ -53,6 +53,23 @@ class Identity(val privateKey: PrivateKey, val publicKey: PublicKey) {
         }
 
         /** Номер из публичного ключа: SHA-256, первые 10 байт, Crockford Base32. */
+        private const val NUMBER_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+        /**
+         * Приводит то, что человек ввёл руками, к каноническому номеру `SOF-XXXX-XXXX-XXXX-XXXX`.
+         * Принимает пробелы, дефисы, нижний регистр, префикс `SOF`, а также «похожие» буквы
+         * (O→0, I/L→1, U→V) — номером это не станет, но попытка бесплатная.
+         */
+        fun normalizeNumber(text: String): String? {
+            var raw = text.trim().uppercase()
+            if (raw.startsWith("SOF")) raw = raw.removePrefix("SOF")
+            raw = raw.replace(" ", "").replace("-", "").replace("_", "")
+                .replace("O", "0").replace("I", "1").replace("L", "1").replace("U", "V")
+            if (raw.length != 16) return null
+            if (raw.any { NUMBER_ALPHABET.indexOf(it) < 0 }) return null
+            return "SOF-" + raw.chunked(4).joinToString("-")
+        }
+
         fun numberFor(publicBytes: ByteArray): String {
             val digest = Crypto.sha256(publicBytes).copyOfRange(0, 10)
             val raw = Crypto.crockford(digest, 16)

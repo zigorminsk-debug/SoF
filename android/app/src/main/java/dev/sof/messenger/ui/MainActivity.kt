@@ -84,6 +84,13 @@ class MainActivity : AppCompatActivity(), SofRuntime.Observer {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         root.addView(buttons)
+
+        val buttons2 = Ui.row(this)
+        buttons2.addView(
+            Ui.button(this, "📞 Позвонить по номеру", Ui.ACCENT) { callByNumberDialog() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        root.addView(buttons2)
         return root
     }
 
@@ -128,6 +135,53 @@ class MainActivity : AppCompatActivity(), SofRuntime.Observer {
                 }
             }
             .setNeutralButton("Мой номер") { _, _ -> showMyCard() }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    /**
+     * Набор по номеру: позвонить можно любому, чей номер известен, даже без карточки.
+     * Если ключа собеседника ещё нет — приложение само «познакомится» через free-сервер.
+     */
+    private fun callByNumberDialog() {
+        val input = Ui.edit(this, "SOF-XXXX-XXXX-XXXX-XXXX", numeric = false)
+        input.setSingleLine(true)
+        val container = Ui.column(this)
+        val pad = Ui.dp(this, 12)
+        container.setPadding(pad, pad, pad, pad)
+        container.addView(
+            Ui.text(
+                this,
+                "Введите номер собеседника. Карточка не обязательна: ключ подтянется " +
+                    "через бесплатный сервер, а звонок пойдёт напрямую.",
+                12f, Ui.MUTED
+            )
+        )
+        container.addView(input)
+        AlertDialog.Builder(this)
+            .setTitle("Позвонить по номеру")
+            .setView(container)
+            .setPositiveButton("Позвонить") { _, _ ->
+                val typed = input.text.toString()
+                val number = SofRuntime.normalizeNumber(typed)
+                if (number == null) {
+                    toast("Номер должен выглядеть как SOF-XXXX-XXXX-XXXX-XXXX")
+                    return@setPositiveButton
+                }
+                if (number == SofRuntime.identity.number) {
+                    toast("Это ваш собственный номер")
+                    return@setPositiveButton
+                }
+                val callId = SofRuntime.callNumber(number)
+                if (callId == null) {
+                    toast("Не удалось начать звонок: занято или нет канала")
+                    return@setPositiveButton
+                }
+                startActivity(
+                    Intent(this, CallActivity::class.java).putExtra(CallActivity.EXTRA_CALL_ID, callId)
+                )
+                refresh()
+            }
             .setNegativeButton("Отмена", null)
             .show()
     }

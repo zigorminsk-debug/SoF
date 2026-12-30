@@ -139,11 +139,15 @@ public static class Protocol
 
     // ---- звонки -------------------------------------------------------------
 
-    public static byte[] CallInvite(string callId, int mediaPort) =>
-        JsonBytes(Js.Obj(("callId", callId), ("mediaPort", mediaPort)));
+    /// <summary>
+    /// Приглашение в звонок. `mh` — адрес, куда собеседнику слать медиа (внешний из STUN),
+    /// `mh2` — запасной (локальный). Без них звонок работал только внутри LAN.
+    /// </summary>
+    public static byte[] CallInvite(string callId, int mediaPort, string mediaHost = "", string altHost = "") =>
+        JsonBytes(Js.Obj(("callId", callId), ("mediaPort", mediaPort), ("mh", mediaHost), ("mh2", altHost)));
 
-    public static byte[] CallAccept(string callId, int mediaPort) =>
-        JsonBytes(Js.Obj(("callId", callId), ("mediaPort", mediaPort)));
+    public static byte[] CallAccept(string callId, int mediaPort, string mediaHost = "", string altHost = "") =>
+        JsonBytes(Js.Obj(("callId", callId), ("mediaPort", mediaPort), ("mh", mediaHost), ("mh2", altHost)));
 
     public static byte[] CallReject(string callId, string reason) =>
         JsonBytes(Js.Obj(("callId", callId), ("reason", reason)));

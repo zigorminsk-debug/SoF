@@ -136,11 +136,16 @@ object Protocol {
 
     // ---- звонки --------------------------------------------------------------
 
-    fun callInvite(callId: String, mediaPort: Int): ByteArray =
-        jsonOf("callId" to callId, "mediaPort" to mediaPort)
+    /**
+     * Приглашение в звонок. `mh` — адрес, по которому нам присылать медиа (внешний из STUN,
+     * если он есть), `mh2` — запасной (локальный адрес в сети). Без этих полей звонок работал
+     * только внутри LAN: за NAT внешний порт не совпадает с локальным.
+     */
+    fun callInvite(callId: String, mediaPort: Int, mediaHost: String = "", altHost: String = ""): ByteArray =
+        jsonOf("callId" to callId, "mediaPort" to mediaPort, "mh" to mediaHost, "mh2" to altHost)
 
-    fun callAccept(callId: String, mediaPort: Int): ByteArray =
-        jsonOf("callId" to callId, "mediaPort" to mediaPort)
+    fun callAccept(callId: String, mediaPort: Int, mediaHost: String = "", altHost: String = ""): ByteArray =
+        jsonOf("callId" to callId, "mediaPort" to mediaPort, "mh" to mediaHost, "mh2" to altHost)
 
     fun callReject(callId: String, reason: String): ByteArray =
         jsonOf("callId" to callId, "reason" to reason)
