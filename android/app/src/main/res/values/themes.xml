@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SoF" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">#12161C</item>
+        <item name="android:statusBarColor">#12161C</item>
+        <item name="android:navigationBarColor">#12161C</item>
+        <item name="android:colorAccent">#2E9E7E</item>
+        <item name="android:textColorPrimary">#E6EDF3</item>
+        <item name="android:textColorSecondary">#8B98A5</item>
+    </style>
+</resources>
