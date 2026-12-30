@@ -64,7 +64,7 @@ jobs:
           else
             echo "===== gradle FAILED, tail ====="
             tail -n 150 build.log
-            SUMMARY=$(grep -E "^e: |^w: .*: warning|error:|What went wrong|^FAILURE:|Execution failed for task|Unresolved reference|Caused by:" build.log \
+            SUMMARY=$(grep -E "^e: |error:|What went wrong|^FAILURE:|Execution failed for task|Unresolved reference|Caused by:|FAILED$|AssertionError|Exception" build.log \
                         | head -n 40 | tr '\n' '|' | sed 's/%/%25/g' | cut -c1-6000)
             if [ -z "$SUMMARY" ]; then
               SUMMARY=$(tail -c 3000 build.log | tr '\n' '|' | sed 's/%/%25/g')
@@ -72,6 +72,9 @@ jobs:
             echo "::error title=gradle failure::$SUMMARY"
             exit 1
           fi
+      - name: Report failing unit tests
+        if: failure()
+        run: python3 tools/ci_report_tests.py "android/app/build/test-results/**/*.xml"
       - name: Save gradle log
         if: always()
         uses: actions/upload-artifact@v4
