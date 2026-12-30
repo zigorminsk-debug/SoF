@@ -128,6 +128,11 @@ vectors = {
                             hashlib.sha256(bytes.fromhex("0102030405060708090a0b0c0d0e0f10") +
                                            bytes.fromhex("1112131415161718191a1b1c1d1e1f20")).digest(),
                             b"SoF/v1/session", 72).hex(),
+        # медиа-материал: отдельная метка, чтобы медиа-ключи не совпадали с ключами кадра
+        "mediaMaterialHex": hkdf(hashlib.sha256(bytes.fromhex("a5" * 32)).digest(),
+                                 hashlib.sha256(bytes.fromhex("0102030405060708090a0b0c0d0e0f10") +
+                                                bytes.fromhex("1112131415161718191a1b1c1d1e1f20")).digest(),
+                                 b"SoF/v1/media", 72).hex(),
     },
 }
 with open("/home/user/SoF/shared/vectors.json", "w") as f:

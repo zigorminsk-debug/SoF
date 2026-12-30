@@ -45,5 +45,16 @@ data class AppSettings(
     val relayEnabled: Boolean = true,
     val autoAcceptFiles: Boolean = true,
     val firebaseClientJson: String = "",
-    val serviceAccountJson: String = ""
-)
+    val serviceAccountJson: String = "",
+    val rendezvousEnabled: Boolean = true,
+    val brokers: String = "",
+    val stunServers: String = ""
+) {
+    /** Публичные MQTT-брокеры: свои значения или бесплатные по умолчанию. */
+    fun brokerList(): List<String> =
+        dev.sof.messenger.core.FreeServers.parseList(brokers, dev.sof.messenger.core.FreeServers.BROKERS)
+
+    /** STUN-серверы для определения внешнего адреса. */
+    fun stunList(): List<String> =
+        dev.sof.messenger.core.FreeServers.parseList(stunServers, dev.sof.messenger.core.FreeServers.STUN)
+}

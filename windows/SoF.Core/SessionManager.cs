@@ -213,7 +213,7 @@ public sealed class SessionManager : IDisposable
             link.SendPlain(FrameType.HelloAck, ack);
 
             var keys = SessionKdf.Derive(ephemeralParams, hello.EphPub, hello.Nonce, nonce, isClient: false);
-            var secure = new SecureSession(keys.SendKey, keys.RecvKey, keys.IvPrefix, keys.MediaKey);
+            var secure = new SecureSession(keys.SendKey, keys.RecvKey, keys.IvPrefix, keys.MediaSendKey, keys.MediaRecvKey, keys.MediaIvPrefix);
             var session = new PeerSession
             {
                 Number = hello.Number,
@@ -316,7 +316,7 @@ public sealed class SessionManager : IDisposable
             }
 
             var keys = SessionKdf.Derive(ephemeralParams, ack.EphPub, nonce, ack.Nonce, isClient: true);
-            var secure = new SecureSession(keys.SendKey, keys.RecvKey, keys.IvPrefix, keys.MediaKey);
+            var secure = new SecureSession(keys.SendKey, keys.RecvKey, keys.IvPrefix, keys.MediaSendKey, keys.MediaRecvKey, keys.MediaIvPrefix);
             var channel = _discovered.TryGetValue(contact.Number, out var beacon) && beacon.Host == host ? "LAN" : "прямой";
             var session = new PeerSession
             {
@@ -746,7 +746,7 @@ public sealed class SessionManager : IDisposable
         int localPort;
         try
         {
-            localPort = engine.Open(0, session.Secure.MediaKey, session.Secure.IvPrefix);
+            localPort = engine.Open(0, session.Secure.MediaSendKey, session.Secure.MediaRecvKey, session.Secure.MediaIvPrefix);
         }
         catch (Exception e)
         {
@@ -783,7 +783,7 @@ public sealed class SessionManager : IDisposable
         if (call is null) return;
         if (!_sessions.TryGetValue(call.Peer, out var session)) return;
         var engine = _audioFactory();
-        var localPort = engine.Open(0, session.Secure.MediaKey, session.Secure.IvPrefix);
+        var localPort = engine.Open(0, session.Secure.MediaSendKey, session.Secure.MediaRecvKey, session.Secure.MediaIvPrefix);
         engine.Connect(session.RemoteHost, call.RemotePort);
         _audio = engine;
         call.LocalPort = localPort;

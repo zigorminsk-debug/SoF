@@ -81,7 +81,10 @@ class Store(context: Context) {
                 relayEnabled = json.aBool("relayEnabled", true),
                 autoAcceptFiles = json.aBool("autoAcceptFiles", true),
                 firebaseClientJson = json.str("firebaseClientJson"),
-                serviceAccountJson = json.str("serviceAccountJson")
+                serviceAccountJson = json.str("serviceAccountJson"),
+                rendezvousEnabled = json.aBool("rendezvousEnabled", true),
+                brokers = json.str("brokers"),
+                stunServers = json.str("stunServers")
             )
         } catch (e: Exception) {
             AppSettings()
@@ -98,7 +101,10 @@ class Store(context: Context) {
                 "relayEnabled" to settings.relayEnabled,
                 "autoAcceptFiles" to settings.autoAcceptFiles,
                 "firebaseClientJson" to settings.firebaseClientJson,
-                "serviceAccountJson" to settings.serviceAccountJson
+                "serviceAccountJson" to settings.serviceAccountJson,
+                "rendezvousEnabled" to settings.rendezvousEnabled,
+                "brokers" to settings.brokers,
+                "stunServers" to settings.stunServers
             )
         )
         settingsFile.writeText(json)

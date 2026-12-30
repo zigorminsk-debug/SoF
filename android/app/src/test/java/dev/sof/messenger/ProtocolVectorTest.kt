@@ -130,8 +130,14 @@ class ProtocolVectorTest {
         val nonceB = Crypto.randomBytes(16)
         val aKeys = SessionKdf.derive(alice.private, bob.public, nonceA, nonceB, isClient = true)
         val bKeys = SessionKdf.derive(bob.private, alice.public, nonceA, nonceB, isClient = false)
-        val client = SecureSession(aKeys.sendKey, aKeys.recvKey, aKeys.ivPrefix, aKeys.mediaKey)
-        val server = SecureSession(bKeys.sendKey, bKeys.recvKey, bKeys.ivPrefix, bKeys.mediaKey)
+        val client = SecureSession(
+            aKeys.sendKey, aKeys.recvKey, aKeys.ivPrefix,
+            aKeys.mediaSendKey, aKeys.mediaRecvKey, aKeys.mediaIvPrefix
+        )
+        val server = SecureSession(
+            bKeys.sendKey, bKeys.recvKey, bKeys.ivPrefix,
+            bKeys.mediaSendKey, bKeys.mediaRecvKey, bKeys.mediaIvPrefix
+        )
 
         val hello = "привет, SoF".toByteArray(Charsets.UTF_8)
         val frame = FrameCodec.read(ByteArrayInputStream(client.seal(FrameType.TEXT, hello)))
@@ -150,6 +156,59 @@ class ProtocolVectorTest {
         } catch (e: Exception) {
             // ожидаемо
         }
+    }
+
+    @Test
+    fun sessionMediaKeysAreDirectional() {
+        val alice = Crypto.generateEcKeyPair()
+        val bob = Crypto.generateEcKeyPair()
+        val nonceA = Crypto.randomBytes(16)
+        val nonceB = Crypto.randomBytes(16)
+        val aKeys = SessionKdf.derive(alice.private, bob.public, nonceA, nonceB, isClient = true)
+        val bKeys = SessionKdf.derive(bob.private, alice.public, nonceA, nonceB, isClient = false)
+        val client = SecureSession(
+            aKeys.sendKey, aKeys.recvKey, aKeys.ivPrefix,
+            aKeys.mediaSendKey, aKeys.mediaRecvKey, aKeys.mediaIvPrefix
+        )
+        val server = SecureSession(
+            bKeys.sendKey, bKeys.recvKey, bKeys.ivPrefix,
+            bKeys.mediaSendKey, bKeys.mediaRecvKey, bKeys.mediaIvPrefix
+        )
+        val packet = client.sealMedia(7, byteArrayOf(1, 2, 3))
+        assertArrayEquals(byteArrayOf(1, 2, 3), server.openMedia(7, packet))
+        val back = server.sealMedia(7, byteArrayOf(4, 5, 6))
+        assertArrayEquals(byteArrayOf(4, 5, 6), client.openMedia(7, back))
+        // направления не пересекаются: свой же пакет не расшифровывается встречным ключом
+        assertNull(client.openMedia(7, packet))
+        // медиа-ключи не совпадают с ключами кадра
+        assertFalse(aKeys.mediaSendKey.contentEquals(aKeys.sendKey))
+        assertFalse(aKeys.mediaIvPrefix.contentEquals(aKeys.ivPrefix))
+    }
+
+    @Test
+    fun sessionMediaMaterialVector() {
+        val v = vectors()["sessionKdf"].asObj()
+        val ikm = Crypto.sha256(Crypto.unhex(v.str("sharedSecretHex")))
+        val salt = Crypto.sha256(
+            Crypto.unhex(v.str("nonceClientHex")),
+            Crypto.unhex(v.str("nonceServerHex"))
+        )
+        val media = Crypto.hkdf(ikm, salt, "SoF/v1/media".toByteArray(Charsets.UTF_8), 72)
+        assertEquals(v.str("mediaMaterialHex"), Crypto.hex(media))
+    }
+
+    @Test
+    fun mailboxMediaKeysMatchForBothSides() {
+        val alice = Identity.generate()
+        val bob = Identity.generate()
+        val a = Mailbox.mediaKeys(alice, bob.publicBytes, alice.number, bob.number)
+        val b = Mailbox.mediaKeys(bob, alice.publicBytes, bob.number, alice.number)
+        assertArrayEquals(a.sendKey, b.recvKey)
+        assertArrayEquals(a.recvKey, b.sendKey)
+        assertArrayEquals(a.ivPrefix, b.ivPrefix)
+        // медиа-ключи звонка отличаются от ключей mailbox
+        val mailbox = Mailbox.keys(alice, bob.publicBytes, alice.number, bob.number)
+        assertFalse(a.sendKey.contentEquals(mailbox.sendKey))
     }
 
     @Test

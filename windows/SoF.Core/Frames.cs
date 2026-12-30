@@ -119,7 +119,11 @@ public sealed class SessionKeys
     public byte[] SendKey { get; init; }
     public byte[] RecvKey { get; init; }
     public byte[] IvPrefix { get; init; }
-    public byte[] MediaKey { get; init; }
+
+    // Медиа-ключи РАЗНЫЕ по направлениям: общий ключ + счётчик с нуля = переиспользование GCM-nonce.
+    public byte[] MediaSendKey { get; init; }
+    public byte[] MediaRecvKey { get; init; }
+    public byte[] MediaIvPrefix { get; init; }
 }
 
 /// <summary>
@@ -135,14 +139,20 @@ public sealed class SecureSession
     private long _recvCounter;
 
     public byte[] IvPrefix { get; }
-    public byte[] MediaKey { get; }
+    public byte[] MediaSendKey { get; }
+    public byte[] MediaRecvKey { get; }
+    public byte[] MediaIvPrefix { get; }
 
-    public SecureSession(byte[] sendKey, byte[] recvKey, byte[] ivPrefix, byte[] mediaKey)
+    public SecureSession(
+        byte[] sendKey, byte[] recvKey, byte[] ivPrefix,
+        byte[] mediaSendKey, byte[] mediaRecvKey, byte[] mediaIvPrefix)
     {
         _sendKey = sendKey;
         _recvKey = recvKey;
         IvPrefix = ivPrefix;
-        MediaKey = mediaKey;
+        MediaSendKey = mediaSendKey;
+        MediaRecvKey = mediaRecvKey;
+        MediaIvPrefix = mediaIvPrefix;
     }
 
     public byte[] Seal(int type, byte[] plaintext)
@@ -173,18 +183,29 @@ public sealed class SecureSession
     }
 
     public byte[] SealMedia(long sequence, byte[] payload) =>
-        Crypto.AesEncrypt(MediaKey, Nonce(sequence), payload, new byte[] { 0x4D });
+        Crypto.AesEncrypt(MediaSendKey, MediaNonce(sequence), payload, new byte[] { 0x4D });
 
     public byte[] OpenMedia(long sequence, byte[] payload)
     {
         try
         {
-            return Crypto.AesDecrypt(MediaKey, Nonce(sequence), payload, new byte[] { 0x4D });
+            return Crypto.AesDecrypt(MediaRecvKey, MediaNonce(sequence), payload, new byte[] { 0x4D });
         }
         catch (CryptographicException)
         {
             return null;
         }
+    }
+
+    private byte[] MediaNonce(long counter)
+    {
+        var nonce = new byte[12];
+        Buffer.BlockCopy(MediaIvPrefix, 0, nonce, 0, 8);
+        nonce[8] = (byte)(counter >> 24);
+        nonce[9] = (byte)(counter >> 16);
+        nonce[10] = (byte)(counter >> 8);
+        nonce[11] = (byte)counter;
+        return nonce;
     }
 
     private byte[] Nonce(long counter)
@@ -220,12 +241,23 @@ public static class SessionKdf
         }
         var salt = Crypto.Sha256(nonceClient, nonceServer);
         var material = Crypto.Hkdf(ikm, salt, SessionInfo, 72);
-        var mediaKey = Crypto.Hkdf(ikm, salt, MediaInfo, 32);
+        var media = Crypto.Hkdf(ikm, salt, MediaInfo, 72);
         var keyClient = material[..32];
         var keyServer = material[32..64];
         var ivPrefix = material[64..72];
+        var mediaClient = media[..32];
+        var mediaServer = media[32..64];
+        var mediaIv = media[64..72];
         return isClient
-            ? new SessionKeys { SendKey = keyClient, RecvKey = keyServer, IvPrefix = ivPrefix, MediaKey = mediaKey }
-            : new SessionKeys { SendKey = keyServer, RecvKey = keyClient, IvPrefix = ivPrefix, MediaKey = mediaKey };
+            ? new SessionKeys
+            {
+                SendKey = keyClient, RecvKey = keyServer, IvPrefix = ivPrefix,
+                MediaSendKey = mediaClient, MediaRecvKey = mediaServer, MediaIvPrefix = mediaIv
+            }
+            : new SessionKeys
+            {
+                SendKey = keyServer, RecvKey = keyClient, IvPrefix = ivPrefix,
+                MediaSendKey = mediaServer, MediaRecvKey = mediaClient, MediaIvPrefix = mediaIv
+            };
     }
 }

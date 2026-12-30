@@ -25,6 +25,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var udpInput: TextView
     private lateinit var discoveryCheck: CheckBox
     private lateinit var relayCheck: CheckBox
+    private lateinit var rendezvousCheck: CheckBox
+    private lateinit var brokersInput: TextView
+    private lateinit var stunInput: TextView
     private lateinit var firebaseInput: TextView
     private lateinit var serviceAccountInput: TextView
     private lateinit var tokenView: TextView
@@ -93,6 +96,33 @@ class SettingsActivity : AppCompatActivity() {
         transport.addView(relayCheck)
         transport.addView(Ui.button(this, "Сохранить профиль", Ui.ACCENT) { saveTransport() })
         root.addView(transport)
+        root.addView(Ui.spacer(this, 10))
+
+        // --- бесплатные публичные серверы (рандеву)
+        val free = Ui.card(this)
+        free.addView(Ui.text(this, "Бесплатные серверы (создание пары)", 14f, Ui.ACCENT, true))
+        free.addView(
+            Ui.text(
+                this,
+                "Своего сервера нет: STUN узнаёт внешний адрес, публичные MQTT-брокеры передают " +
+                    "офферы и зашифрованные кадры, когда прямой канал недоступен. Брокер видит только " +
+                    "хеш номера и шифротекст — ключи остаются у собеседников.",
+                10f, Ui.MUTED
+            )
+        )
+        rendezvousCheck = CheckBox(this)
+        rendezvousCheck.setTextColor(Ui.TEXT)
+        rendezvousCheck.text = "Использовать бесплатные серверы для пары"
+        rendezvousCheck.isChecked = settings.rendezvousEnabled
+        free.addView(rendezvousCheck)
+        brokersInput = Ui.edit(this, "MQTT-брокеры через запятую", multiline = true)
+        brokersInput.text = settings.brokers
+        free.addView(brokersInput)
+        stunInput = Ui.edit(this, "STUN-серверы через запятую", multiline = true)
+        stunInput.text = settings.stunServers
+        free.addView(stunInput)
+        free.addView(Ui.button(this, "Сохранить серверы", Ui.ACCENT) { saveRendezvous() })
+        root.addView(free)
         root.addView(Ui.spacer(this, 10))
 
         // --- Google Push
@@ -187,6 +217,16 @@ class SettingsActivity : AppCompatActivity() {
         )
         SofRuntime.saveSettings(settings)
         toast("Профиль сохранён")
+    }
+
+    private fun saveRendezvous() {
+        settings = settings.copy(
+            rendezvousEnabled = rendezvousCheck.isChecked,
+            brokers = brokersInput.text.toString().trim(),
+            stunServers = stunInput.text.toString().trim()
+        )
+        SofRuntime.saveSettings(settings)
+        toast("Серверы сохранены, канал перезапущен")
     }
 
     private fun savePush() {

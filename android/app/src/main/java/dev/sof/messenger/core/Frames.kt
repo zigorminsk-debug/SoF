@@ -50,6 +50,14 @@ object FrameType {
     }
 }
 
+/** Абстракция канала с `SOF1`-фреймингом: сейчас это TCP (`Link`), дальше — UDP-путь. */
+interface FrameChannel {
+    val remoteHost: String
+    fun sendRaw(bytes: ByteArray)
+    fun readFrame(): Frame
+    fun close()
+}
+
 class Frame(val type: Int, val flags: Int, val payload: ByteArray) {
     val encrypted: Boolean get() = (flags and FrameCodec.FLAG_ENCRYPTED) != 0
 }
@@ -113,12 +121,17 @@ object FrameCodec {
             (source[offset + 3].toInt() and 0xFF)
 }
 
-/** Ключи, полученные из рукопожатия. */
+/**
+ * Ключи, полученные из рукопожатия. Медиа-ключи РАЗНЫЕ для каждого направления:
+ * общий ключ + счётчик с нуля в обе стороны означал бы переиспользование GCM-nonce.
+ */
 class SessionKeys(
     val sendKey: ByteArray,
     val recvKey: ByteArray,
     val ivPrefix: ByteArray,
-    val mediaKey: ByteArray
+    val mediaSendKey: ByteArray,
+    val mediaRecvKey: ByteArray,
+    val mediaIvPrefix: ByteArray
 )
 
 /**
@@ -130,7 +143,9 @@ class SecureSession(
     private val sendKey: ByteArray,
     private val recvKey: ByteArray,
     val ivPrefix: ByteArray,
-    val mediaKey: ByteArray
+    val mediaSendKey: ByteArray,
+    val mediaRecvKey: ByteArray,
+    val mediaIvPrefix: ByteArray
 ) {
     private var sendCounter = 0L
     private var recvCounter = 0L
@@ -156,16 +171,24 @@ class SecureSession(
         return plaintext
     }
 
-    /** Шифрование медиа-пакета: тот же ivPrefix, отдельный ключ. */
-    fun sealMedia(sequence: Long, payload: ByteArray): ByteArray {
-        val nonce = sessionNonce(sequence)
-        return Crypto.aesEncrypt(mediaKey, nonce, payload, byteArrayOf(0x4D))
-    }
+    /** Шифрование медиа-пакета: свой ключ и свой nonce-префикс для каждого направления. */
+    fun sealMedia(sequence: Long, payload: ByteArray): ByteArray =
+        Crypto.aesEncrypt(mediaSendKey, mediaNonce(sequence), payload, byteArrayOf(0x4D))
 
     fun openMedia(sequence: Long, payload: ByteArray): ByteArray? = try {
-        Crypto.aesDecrypt(mediaKey, sessionNonce(sequence), payload, byteArrayOf(0x4D))
+        Crypto.aesDecrypt(mediaRecvKey, mediaNonce(sequence), payload, byteArrayOf(0x4D))
     } catch (e: Exception) {
         null
+    }
+
+    private fun mediaNonce(counter: Long): ByteArray {
+        val nonce = ByteArray(12)
+        System.arraycopy(mediaIvPrefix, 0, nonce, 0, 8)
+        nonce[8] = (counter ushr 24).toByte()
+        nonce[9] = (counter ushr 16).toByte()
+        nonce[10] = (counter ushr 8).toByte()
+        nonce[11] = counter.toByte()
+        return nonce
     }
 
     private fun sessionNonce(counter: Long): ByteArray {
@@ -195,14 +218,17 @@ object SessionKdf {
         val ikm = Crypto.sha256(shared)
         val salt = Crypto.sha256(nonceClient, nonceServer)
         val material = Crypto.hkdf(ikm, salt, SESSION_INFO, 72)
-        val mediaKey = Crypto.hkdf(ikm, salt, MEDIA_INFO, 32)
+        val media = Crypto.hkdf(ikm, salt, MEDIA_INFO, 72)
         val keyClient = material.copyOfRange(0, 32)
         val keyServer = material.copyOfRange(32, 64)
         val ivPrefix = material.copyOfRange(64, 72)
+        val mediaClient = media.copyOfRange(0, 32)
+        val mediaServer = media.copyOfRange(32, 64)
+        val mediaIv = media.copyOfRange(64, 72)
         return if (isClient) {
-            SessionKeys(keyClient, keyServer, ivPrefix, mediaKey)
+            SessionKeys(keyClient, keyServer, ivPrefix, mediaClient, mediaServer, mediaIv)
         } else {
-            SessionKeys(keyServer, keyClient, ivPrefix, mediaKey)
+            SessionKeys(keyServer, keyClient, ivPrefix, mediaServer, mediaClient, mediaIv)
         }
     }
 }

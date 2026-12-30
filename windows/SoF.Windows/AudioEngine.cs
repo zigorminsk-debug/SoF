@@ -22,7 +22,8 @@ public sealed class AudioEngine : IAudioEngine
     private CancellationTokenSource _cts;
     private IPEndPoint _remote;
 
-    private byte[] _mediaKey = Array.Empty<byte>();
+    private byte[] _sendKey = Array.Empty<byte>();
+    private byte[] _recvKey = Array.Empty<byte>();
     private byte[] _ivPrefix = Array.Empty<byte>();
     private readonly int[] _encodeState = Adpcm.NewState();
     private readonly int[] _decodeState = Adpcm.NewState();
@@ -34,10 +35,11 @@ public sealed class AudioEngine : IAudioEngine
     public bool IsRunning => _running;
     public int LocalPort { get; private set; }
 
-    public int Open(int preferredPort, byte[] mediaKey, byte[] ivPrefix)
+    public int Open(int preferredPort, byte[] mediaSendKey, byte[] mediaRecvKey, byte[] ivPrefix)
     {
         Close();
-        _mediaKey = mediaKey;
+        _sendKey = mediaSendKey;
+        _recvKey = mediaRecvKey;
         _ivPrefix = ivPrefix;
         try
         {
@@ -149,7 +151,7 @@ public sealed class AudioEngine : IAudioEngine
             }
             var encoded = Adpcm.Encode(pcm, FrameSamples, _encodeState);
             var sequence = _sendSequence++;
-            var sealedPart = Crypto.AesEncrypt(_mediaKey, Nonce(sequence), encoded, new byte[] { 0x4D });
+            var sealedPart = Crypto.AesEncrypt(_sendKey, Nonce(sequence), encoded, new byte[] { 0x4D });
             var packet = new byte[4 + sealedPart.Length];
             packet[0] = (byte)(sequence >> 24);
             packet[1] = (byte)(sequence >> 16);
@@ -185,7 +187,7 @@ public sealed class AudioEngine : IAudioEngine
                 byte[] plain;
                 try
                 {
-                    plain = Crypto.AesDecrypt(_mediaKey, Nonce(sequence), buffer[4..], new byte[] { 0x4D });
+                    plain = Crypto.AesDecrypt(_recvKey, Nonce(sequence), buffer[4..], new byte[] { 0x4D });
                 }
                 catch (CryptographicException)
                 {

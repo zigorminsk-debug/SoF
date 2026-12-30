@@ -56,6 +56,9 @@ class SessionManager(
         private const val MAX_RELAY_QUEUE = 64
         private const val RELAY_TTL_MS = 24L * 60 * 60 * 1000
         private const val PUSH_MAX_ENVELOPE = 3500
+        private const val CLOUD_CHUNK = 12 * 1024
+        private const val OFFER_INTERVAL_MS = 30000L
+        private const val RZ_CONNECT_GAP_MS = 6000L
     }
 
     @Volatile
@@ -79,6 +82,13 @@ class SessionManager(
     private var serverSocket: ServerSocket? = null
     private var discovery: Discovery? = null
     private var audio: AudioEngine? = null
+    private var rendezvous: Rendezvous? = null
+
+    @Volatile
+    private var lastOfferBroadcast = 0L
+
+    /** Точки входа, которые собеседник прислал через free-сервер. */
+    private val peerOffers = ConcurrentHashMap<String, List<Rendezvous.Candidate>>()
 
     private val sessions = ConcurrentHashMap<String, PeerSession>()
     private val discovered = ConcurrentHashMap<String, Discovery.Beacon>()
@@ -106,8 +116,29 @@ class SessionManager(
         val outgoing: Boolean,
         var localPort: Int,
         var remotePort: Int,
-        var remoteHost: String = ""
+        var remoteHost: String = "",
+        val mediaSend: ByteArray = ByteArray(32),
+        val mediaRecv: ByteArray = ByteArray(32),
+        val mediaIv: ByteArray = ByteArray(8),
+        val signal: (Int, ByteArray) -> Unit = { _, _ -> }
     )
+
+    /** Куда отправлять кадры: прямой канал или free-сервер. */
+    private class PeerCtx(
+        val number: String,
+        val host: String,
+        val mediaSend: ByteArray,
+        val mediaRecv: ByteArray,
+        val mediaIv: ByteArray,
+        val out: (Int, ByteArray) -> Unit,
+        val transport: String
+    )
+
+    private interface Outbound {
+        val label: String
+        val direct: Boolean
+        fun send(type: Int, payload: ByteArray)
+    }
 
     @Volatile
     var activeCall: CallState? = null
@@ -125,6 +156,7 @@ class SessionManager(
             discovery = d
             d.start()
         }
+        if (settings.rendezvousEnabled) startRendezvous()
         spawn("sof-outbox") { outboxLoop() }
         spawn("sof-pinger") { pingLoop() }
         Logx.i("net", "SoF запущен: TCP $myTcpPort, номер ${identity.number}")
@@ -140,6 +172,9 @@ class SessionManager(
             // игнорируем
         }
         serverSocket = null
+        rendezvous?.stop()
+        rendezvous = null
+        peerOffers.clear()
         for (session in sessions.values) session.close()
         sessions.clear()
         audio?.close()
@@ -152,7 +187,9 @@ class SessionManager(
     fun reload(settings: AppSettings) {
         val needRestart = settings.tcpPort != this.settings.tcpPort ||
             settings.discoveryEnabled != this.settings.discoveryEnabled ||
-            settings.relayEnabled != this.settings.relayEnabled
+            settings.relayEnabled != this.settings.relayEnabled ||
+            settings.rendezvousEnabled != this.settings.rendezvousEnabled ||
+            settings.brokers != this.settings.brokers
         this.settings = settings
         if (needRestart && running) {
             stop()
@@ -245,18 +282,18 @@ class SessionManager(
                 nonce,
                 isClient = false
             )
-            val secure = SecureSession(keys.sendKey, keys.recvKey, keys.ivPrefix, keys.mediaKey)
+            val secure = SecureSession(keys.sendKey, keys.recvKey, keys.ivPrefix, keys.mediaSendKey, keys.mediaRecvKey, keys.mediaIvPrefix)
             val session = PeerSession(
                 number = hello.number,
                 displayName = hello.name,
                 publicKey = hello.idPub,
-                link = link,
+                channel = link,
                 secure = secure,
                 remoteTcpPort = hello.tcpPort,
                 remoteUdpPort = hello.udpPort,
                 remoteFcmToken = hello.fcmToken,
                 isClient = false,
-                channel = "входящая"
+                channelName = "входящая"
             )
             register(session)
             // читающий цикл уже запущен внутри register()
@@ -342,18 +379,18 @@ class SessionManager(
                 ack.nonce,
                 isClient = true
             )
-            val secure = SecureSession(keys.sendKey, keys.recvKey, keys.ivPrefix, keys.mediaKey)
+            val secure = SecureSession(keys.sendKey, keys.recvKey, keys.ivPrefix, keys.mediaSendKey, keys.mediaRecvKey, keys.mediaIvPrefix)
             val session = PeerSession(
                 number = ack.number,
                 displayName = ack.name,
                 publicKey = ack.idPub,
-                link = link,
+                channel = link,
                 secure = secure,
                 remoteTcpPort = ack.tcpPort,
                 remoteUdpPort = ack.udpPort,
                 remoteFcmToken = ack.fcmToken,
                 isClient = true,
-                channel = if (host == discovered[contact.number]?.host) "LAN" else "прямой"
+                channelName = if (host == discovered[contact.number]?.host) "LAN" else "прямой"
             )
             register(session)
             Logx.i("net", "канал с ${contact.number} установлен по $endpoint")
@@ -371,7 +408,7 @@ class SessionManager(
 
     private fun register(session: PeerSession) {
         sessions.put(session.number, session)?.close()
-        session.link.socket.soTimeout = 0
+        (session.channel as? Link)?.socket?.soTimeout = 0
         // запомним адрес и токен собеседника
         val contact = store.contact(session.number) ?: Contact(number = session.number)
         if (contact.publicKeyHex.isEmpty()) contact.publicKeyHex = Crypto.hex(session.publicKey)
@@ -388,7 +425,7 @@ class SessionManager(
     private fun readLoop(session: PeerSession) {
         try {
             while (running && session.alive) {
-                val frame = session.link.readFrame()
+                val frame = session.channel.readFrame()
                 session.lastActivity = System.currentTimeMillis()
                 handleFrame(session, frame)
             }
@@ -411,41 +448,114 @@ class SessionManager(
             session.close()
             return
         }
-        when (frame.type) {
-            FrameType.PING -> session.send(FrameType.PONG, plain)
+        dispatchEncrypted(sessionCtx(session), frame.type, plain)
+    }
+
+    /** Единая обработка расшифрованных кадров: и по прямому каналу, и через free-сервер. */
+    private fun dispatchEncrypted(ctx: PeerCtx, type: Int, plain: ByteArray) {
+        when (type) {
+            FrameType.PING -> ctx.out(FrameType.PONG, plain)
             FrameType.PONG -> {
                 val sent = Protocol.parseJson(plain).aLong("t")
-                if (sent > 0) session.rttMs = System.currentTimeMillis() - sent
+                if (sent > 0) sessions[ctx.number]?.rttMs = System.currentTimeMillis() - sent
             }
-            FrameType.TEXT -> onIncomingText(session, plain)
+            FrameType.TEXT -> onIncomingText(ctx, plain)
             FrameType.DELIVERED -> {
                 val id = Protocol.parseJson(plain).str("id")
-                store.updateMessage(session.number, id) { it.status = "delivered" }
-                listener.onMessageStatus(session.number, id, "delivered")
+                store.updateMessage(ctx.number, id) { it.status = "delivered" }
+                listener.onMessageStatus(ctx.number, id, "delivered")
             }
             FrameType.TYPING -> Unit
-            FrameType.FILE_OFFER -> onFileOffer(session, plain)
-            FrameType.FILE_CHUNK -> onFileChunk(session, plain)
-            FrameType.FILE_DONE -> onFileDone(session, plain)
+            FrameType.FILE_OFFER -> onFileOffer(ctx, plain)
+            FrameType.FILE_CHUNK -> onFileChunk(plain)
+            FrameType.FILE_DONE -> onFileDone(ctx, plain)
             FrameType.FILE_RESULT -> Logx.i("net", "файл: ${Protocol.parseJson(plain).str("status")}")
-            FrameType.CALL_INVITE -> onCallInvite(session, plain)
-            FrameType.CALL_ACCEPT -> onCallAccept(session, plain)
-            FrameType.CALL_REJECT, FrameType.CALL_HANGUP -> {
-                endCall("собеседник завершил звонок")
-            }
-            FrameType.RELAY_MSG -> onRelayMsg(session, plain)
+            FrameType.CALL_INVITE -> onCallInvite(ctx, plain)
+            FrameType.CALL_ACCEPT -> onCallAccept(ctx, plain)
+            FrameType.CALL_REJECT, FrameType.CALL_HANGUP -> endCall("собеседник завершил звонок")
+            FrameType.RELAY_MSG -> onRelayMsg(ctx, plain)
             FrameType.RELAY_RESULT -> Logx.i("net", "релей: ${Protocol.parseJson(plain).str("status")}")
             FrameType.RELAY_PRESENCE -> Unit
-            FrameType.BYE -> session.close()
-            else -> Logx.i("net", "неизвестный кадр ${FrameType.name(frame.type)}")
+            FrameType.BYE -> sessions[ctx.number]?.close()
+            else -> Logx.i("net", "неизвестный кадр ${FrameType.name(type)}")
         }
     }
 
-    private fun onIncomingText(session: PeerSession, plain: ByteArray) {
+    private fun sessionCtx(session: PeerSession): PeerCtx = PeerCtx(
+        number = session.number,
+        host = session.remoteHost,
+        mediaSend = session.secure.mediaSendKey,
+        mediaRecv = session.secure.mediaRecvKey,
+        mediaIv = session.secure.mediaIvPrefix,
+        out = { type, payload -> session.send(type, payload) },
+        transport = session.channelName
+    )
+
+    private fun sessionCtxOrNull(contact: Contact): PeerCtx? {
+        val session = ensureSession(contact) ?: return null
+        return sessionCtx(session)
+    }
+
+    /**
+     * Контекст «через бесплатный публичный сервер»: тот же mailbox-конверт (E2E),
+     * но транспорт — MQTT-брокер. Брокер видит только хеш номера и шифротекст.
+     */
+    private fun cloudCtx(contact: Contact): PeerCtx? {
+        val rz = rendezvous ?: return null
+        if (contact.publicKeyHex.isEmpty()) return null
+        val peerPublic = try {
+            Crypto.unhex(contact.publicKeyHex)
+        } catch (e: Exception) {
+            return null
+        }
+        if (peerPublic.size != 65) return null
+        val media = try {
+            Mailbox.mediaKeys(identity, peerPublic, identity.number, contact.number)
+        } catch (e: Exception) {
+            return null
+        }
+        return PeerCtx(
+            number = contact.number,
+            host = offerHost(contact.number),
+            mediaSend = media.sendKey,
+            mediaRecv = media.recvKey,
+            mediaIv = media.ivPrefix,
+            out = { type, payload ->
+                if (!rz.sendFrame(contact, type, payload)) throw IllegalStateException("free-сервер недоступен")
+            },
+            transport = "free-сервер"
+        )
+    }
+
+    /** Внешний UDP-адрес собеседника из его оффера — нужен для медиа-канала звонка. */
+    private fun offerHost(number: String): String {
+        val candidates = peerOffers[number] ?: return ""
+        return candidates.firstOrNull { it.kind == "udp" }?.host ?: ""
+    }
+
+    /** Первый доступный транспорт: прямой канал, иначе free-сервер. */
+    private fun resolveOutbound(contact: Contact): Outbound? {
+        val session = ensureSession(contact)
+        if (session != null) {
+            return object : Outbound {
+                override val label = "прямой канал"
+                override val direct = true
+                override fun send(type: Int, payload: ByteArray) = session.send(type, payload)
+            }
+        }
+        val cloud = cloudCtx(contact) ?: return null
+        return object : Outbound {
+            override val label = "free-сервер"
+            override val direct = false
+            override fun send(type: Int, payload: ByteArray) = cloud.out(type, payload)
+        }
+    }
+
+    private fun onIncomingText(ctx: PeerCtx, plain: ByteArray) {
         val json = Protocol.parseJson(plain)
         val message = StoredMessage(
             id = json.str("id"),
-            peer = session.number,
+            peer = ctx.number,
             ts = json.aLong("ts"),
             outgoing = false,
             kind = "text",
@@ -453,8 +563,8 @@ class SessionManager(
             status = "received"
         )
         store.appendMessage(message)
-        session.send(FrameType.DELIVERED, Protocol.delivered(message.id))
-        listener.onMessage(session.number, message)
+        ctx.out(FrameType.DELIVERED, Protocol.delivered(message.id))
+        listener.onMessage(ctx.number, message)
     }
 
     // ---- отправка ------------------------------------------------------------
@@ -491,6 +601,18 @@ class SessionManager(
             Logx.i("net", "нельзя отправить ${contact.number}: нет публичного ключа (добавьте карточку)")
             setStatus(contact.number, message.id, "failed")
             return
+        }
+        // Бесплатные публичные брокеры: тот же E2E-конверт, но транспорт MQTT.
+        val cloud = cloudCtx(contact)
+        if (cloud != null) {
+            try {
+                cloud.out(FrameType.TEXT, Protocol.text(message.id, message.ts, message.body))
+                setStatus(contact.number, message.id, "sent")
+                Logx.i("net", "сообщение ${message.id} доставлено через free-сервер")
+                return
+            } catch (e: Exception) {
+                Logx.i("net", "free-сервер не принял ${message.id}: ${e.message}")
+            }
         }
         val envelope = sealMailbox(contact, Protocol.text(message.id, message.ts, message.body)) ?: run {
             setStatus(contact.number, message.id, "failed")
@@ -555,26 +677,26 @@ class SessionManager(
         store.appendMessage(message)
         listener.onMessage(peer, message)
         spawn("sof-file-$id") {
-            val session = ensureSession(contact)
-            if (session == null) {
+            val out = resolveOutbound(contact)
+            if (out == null) {
                 setStatus(peer, id, "failed")
                 return@spawn
             }
             try {
-                session.send(FrameType.FILE_OFFER, Protocol.fileOffer(id, name, size, digest, mime))
+                out.send(FrameType.FILE_OFFER, Protocol.fileOffer(id, name, size, digest, mime))
                 file.inputStream().use { input ->
-                    val buffer = ByteArray(FILE_CHUNK)
+                    val buffer = ByteArray(if (out.direct) FILE_CHUNK else CLOUD_CHUNK)
                     var offset = 0L
                     while (running) {
                         val read = input.read(buffer)
                         if (read <= 0) break
-                        session.send(FrameType.FILE_CHUNK, Protocol.fileChunk(id, offset, buffer, read))
+                        out.send(FrameType.FILE_CHUNK, Protocol.fileChunk(id, offset, buffer, read))
                         offset += read
                         store.updateMessage(peer, id) { it.progress = offset }
                         listener.onProgress(peer, id, offset, size)
                     }
                 }
-                session.send(FrameType.FILE_DONE, Protocol.fileDone(id, digest))
+                out.send(FrameType.FILE_DONE, Protocol.fileDone(id, digest))
                 store.updateMessage(peer, id) {
                     it.status = "sent"
                     it.progress = size
@@ -587,7 +709,7 @@ class SessionManager(
         }
     }
 
-    private fun onFileOffer(session: PeerSession, plain: ByteArray) {
+    private fun onFileOffer(ctx: PeerCtx, plain: ByteArray) {
         val json = Protocol.parseJson(plain)
         val id = json.str("id")
         val name = json.str("name").ifBlank { "file.bin" }
@@ -597,11 +719,11 @@ class SessionManager(
         val target = File(store.filesDir, "${id}_$safeName")
         try {
             val out = java.io.BufferedOutputStream(target.outputStream(), 64 * 1024)
-            incomingFiles[id] = IncomingFile(id, session.number, name, size, digest, target, out)
-            session.send(FrameType.FILE_RESULT, Protocol.fileResult(id, "accept", 0))
+            incomingFiles[id] = IncomingFile(id, ctx.number, name, size, digest, target, out)
+            ctx.out(FrameType.FILE_RESULT, Protocol.fileResult(id, "accept", 0))
             val message = StoredMessage(
                 id = id,
-                peer = session.number,
+                peer = ctx.number,
                 ts = System.currentTimeMillis(),
                 outgoing = false,
                 kind = "file",
@@ -613,14 +735,14 @@ class SessionManager(
                 progress = 0
             )
             store.appendMessage(message)
-            listener.onMessage(session.number, message)
+            listener.onMessage(ctx.number, message)
         } catch (e: Exception) {
             Logx.i("net", "не могу принять файл $name: ${e.message}")
-            session.send(FrameType.FILE_RESULT, Protocol.fileResult(id, "reject", 0))
+            ctx.out(FrameType.FILE_RESULT, Protocol.fileResult(id, "reject", 0))
         }
     }
 
-    private fun onFileChunk(session: PeerSession, plain: ByteArray) {
+    private fun onFileChunk(plain: ByteArray) {
         val chunk = try {
             Protocol.parseFileChunk(plain)
         } catch (e: Exception) {
@@ -637,7 +759,7 @@ class SessionManager(
         }
     }
 
-    private fun onFileDone(session: PeerSession, plain: ByteArray) {
+    private fun onFileDone(ctx: PeerCtx, plain: ByteArray) {
         val json = Protocol.parseJson(plain)
         val id = json.str("id")
         val incoming = incomingFiles.remove(id) ?: return
@@ -658,7 +780,7 @@ class SessionManager(
             it.progress = incoming.received
         }
         listener.onMessageStatus(incoming.peer, id, if (ok) "received" else "corrupt")
-        session.send(FrameType.FILE_RESULT, Protocol.fileResult(id, if (ok) "ok" else "hash-mismatch", incoming.received))
+        ctx.out(FrameType.FILE_RESULT, Protocol.fileResult(id, if (ok) "ok" else "hash-mismatch", incoming.received))
         Logx.i("net", "файл ${incoming.name} получен (${incoming.received} байт), sha256 ${if (ok) "совпал" else "НЕ совпал"}")
     }
 
@@ -667,15 +789,15 @@ class SessionManager(
     fun startCall(peer: String): String? {
         val contact = store.contact(peer) ?: return null
         if (activeCall != null) return null
-        val session = ensureSession(contact)
-        if (session == null) {
+        val ctx = sessionCtxOrNull(contact) ?: cloudCtx(contact)
+        if (ctx == null) {
             listener.onCallState("failed")
-            Logx.i("call", "нет прямого канала с $peer — звонок невозможен")
+            Logx.i("call", "нет канала с $peer — звонок невозможен")
             return null
         }
         val engine = AudioEngine()
         val localPort = try {
-            engine.open(0, session.secure.mediaKey, session.secure.ivPrefix)
+            engine.open(settings.udpPort, ctx.mediaSend, ctx.mediaRecv, ctx.mediaIv)
         } catch (e: Exception) {
             Logx.i("call", "аудио не открылось: ${e.message}")
             engine.close()
@@ -683,72 +805,76 @@ class SessionManager(
         }
         audio = engine
         val callId = randomId()
-        val call = CallState(peer, callId, true, localPort, 0)
+        val call = CallState(peer, callId, true, localPort, 0, ctx.host, ctx.mediaSend, ctx.mediaRecv, ctx.mediaIv, ctx.out)
         activeCall = call
         try {
-            session.send(FrameType.CALL_INVITE, Protocol.callInvite(callId, localPort))
+            ctx.out(FrameType.CALL_INVITE, Protocol.callInvite(callId, localPort))
         } catch (e: Exception) {
             endCall("не удалось отправить приглашение")
             return null
         }
+        Logx.i("call", "звонок $peer через ${ctx.transport}, медиа UDP $localPort -> ${ctx.host}")
         listener.onCallState("outgoing")
         return callId
     }
 
     fun acceptCall() {
         val call = activeCall ?: return
-        val session = sessions[call.peer] ?: return
         val engine = AudioEngine()
-        val localPort = engine.open(0, session.secure.mediaKey, session.secure.ivPrefix)
-        engine.connect(session.remoteHost, call.remotePort)
+        val localPort = try {
+            engine.open(settings.udpPort, call.mediaSend, call.mediaRecv, call.mediaIv)
+        } catch (e: Exception) {
+            Logx.i("call", "аудио не открылось: ${e.message}")
+            engine.close()
+            endCall("нет доступа к микрофону")
+            return
+        }
+        engine.connect(call.remoteHost, call.remotePort)
         audio = engine
+        call.localPort = localPort
         try {
-            session.send(FrameType.CALL_ACCEPT, Protocol.callAccept(call.callId, localPort))
+            call.signal(FrameType.CALL_ACCEPT, Protocol.callAccept(call.callId, localPort))
         } catch (e: Exception) {
             endCall("не удалось принять звонок")
             return
         }
-        call.localPort = localPort
         listener.onCallState("active")
     }
 
     fun rejectCall() {
         val call = activeCall ?: return
-        sessions[call.peer]?.let {
-            try {
-                it.send(FrameType.CALL_REJECT, Protocol.callReject(call.callId, "declined"))
-            } catch (e: Exception) {
-                // игнорируем
-            }
+        try {
+            call.signal(FrameType.CALL_REJECT, Protocol.callReject(call.callId, "declined"))
+        } catch (e: Exception) {
+            // игнорируем
         }
         endCall("отклонён")
     }
 
     fun hangup() {
         val call = activeCall ?: return
-        sessions[call.peer]?.let {
-            try {
-                it.send(FrameType.CALL_HANGUP, Protocol.callHangup(call.callId))
-            } catch (e: Exception) {
-                // игнорируем
-            }
+        try {
+            call.signal(FrameType.CALL_HANGUP, Protocol.callHangup(call.callId))
+        } catch (e: Exception) {
+            // игнорируем
         }
         endCall("завершён")
     }
 
-    private fun onCallInvite(session: PeerSession, plain: ByteArray) {
+    private fun onCallInvite(ctx: PeerCtx, plain: ByteArray) {
         val json = Protocol.parseJson(plain)
         val callId = json.str("callId")
         val mediaPort = json.anInt("mediaPort")
-        activeCall = CallState(session.number, callId, false, 0, mediaPort, session.remoteHost)
-        listener.onIncomingCall(session.number, callId)
+        activeCall = CallState(ctx.number, callId, false, 0, mediaPort, ctx.host, ctx.mediaSend, ctx.mediaRecv, ctx.mediaIv, ctx.out)
+        listener.onIncomingCall(ctx.number, callId)
     }
 
-    private fun onCallAccept(session: PeerSession, plain: ByteArray) {
+    private fun onCallAccept(ctx: PeerCtx, plain: ByteArray) {
         val call = activeCall ?: return
         val json = Protocol.parseJson(plain)
         call.remotePort = json.anInt("mediaPort")
-        audio?.connect(session.remoteHost, call.remotePort)
+        if (ctx.host.isNotBlank()) call.remoteHost = ctx.host
+        audio?.connect(call.remoteHost, call.remotePort)
         listener.onCallState("active")
     }
 
@@ -785,7 +911,7 @@ class SessionManager(
         return ok
     }
 
-    private fun onRelayMsg(session: PeerSession, plain: ByteArray) {
+    private fun onRelayMsg(ctx: PeerCtx, plain: ByteArray) {
         val json = Protocol.parseJson(plain)
         val to = json.str("to")
         val id = json.str("id")
@@ -794,18 +920,18 @@ class SessionManager(
             val envelope = try {
                 Json.parse(blob).asObj()
             } catch (e: Exception) {
-                session.send(FrameType.RELAY_RESULT, Protocol.relayResult(id, "bad-envelope"))
+                ctx.out(FrameType.RELAY_RESULT, Protocol.relayResult(id, "bad-envelope"))
                 return
             }
-            val ok = acceptMailbox(envelope, session.number)
-            session.send(FrameType.RELAY_RESULT, Protocol.relayResult(id, if (ok) "delivered" else "rejected"))
+            val ok = acceptMailbox(envelope, ctx.number)
+            ctx.out(FrameType.RELAY_RESULT, Protocol.relayResult(id, if (ok) "delivered" else "rejected"))
             return
         }
         val target = sessions[to]
         if (target != null && target.alive) {
             try {
                 target.send(FrameType.RELAY_MSG, plain)
-                session.send(FrameType.RELAY_RESULT, Protocol.relayResult(id, "forwarded"))
+                ctx.out(FrameType.RELAY_RESULT, Protocol.relayResult(id, "forwarded"))
                 return
             } catch (e: Exception) {
                 // падаем в очередь
@@ -813,8 +939,8 @@ class SessionManager(
         }
         val queue = relayQueue.getOrPut(to) { ConcurrentLinkedQueue() }
         while (queue.size >= MAX_RELAY_QUEUE) queue.poll()
-        queue.add(RelayItem(id, session.number, blob, System.currentTimeMillis()))
-        session.send(FrameType.RELAY_RESULT, Protocol.relayResult(id, "queued"))
+        queue.add(RelayItem(id, ctx.number, blob, System.currentTimeMillis()))
+        ctx.out(FrameType.RELAY_RESULT, Protocol.relayResult(id, "queued"))
         Logx.i("relay", "конверт $id для $to в очереди релея (${queue.size})")
     }
 
@@ -935,6 +1061,11 @@ class SessionManager(
             }
             // чистим устаревшие LAN-beacon'ы
             discovered.entries.removeIf { now - it.value.ts > 60000 }
+            // предлагаем себя собеседникам без прямого канала (через free-серверы)
+            if (now - lastOfferBroadcast > OFFER_INTERVAL_MS) {
+                lastOfferBroadcast = now
+                publishOffers()
+            }
         }
     }
 
@@ -988,24 +1119,113 @@ class SessionManager(
         spawn("sof-lan-connect") { ensureSession(contact) }
     }
 
-    // ---- утилиты ------------------------------------------------------------
+    // ---- бесплатные публичные серверы (рандеву) ------------------------------
+
+    private fun startRendezvous() {
+        val brokers = settings.brokerList()
+        val rv = Rendezvous(
+            identity = identity,
+            displayName = { displayName },
+            fcmToken = { fcmToken },
+            tcpPort = { myTcpPort },
+            udpPort = { settings.udpPort },
+            brokers = brokers,
+            stunServers = settings.stunList(),
+            onOffer = { from, candidates -> onPeerOffer(from, candidates) },
+            onFrame = { from, type, payload -> onCloudFrame(from, type, payload) },
+            onCallSignal = { from, signal -> onCloudCall(from, signal) },
+            log = { line -> Logx.i("rz", line) }
+        )
+        rendezvous = rv
+        rv.start()
+        Logx.i("net", "рандеву через free-серверы: ${brokers.joinToString()}")
+    }
+
+    private fun publishOffers() {
+        val rz = rendezvous ?: return
+        if (!rz.isConnected) return
+        var sent = 0
+        for (contact in store.contacts()) {
+            if (contact.publicKeyHex.isEmpty()) continue
+            if (sessions[contact.number]?.alive == true) continue
+            if (rz.publishOffer(contact)) sent++
+        }
+        if (sent > 0) Logx.i("rz", "оффер опубликован для $sent собеседников")
+    }
+
+    private fun onPeerOffer(from: String, candidates: List<Rendezvous.Candidate>) {
+        if (candidates.isEmpty()) return
+        peerOffers[from] = candidates
+        for (candidate in candidates) {
+            if (candidate.kind == "tcp") store.rememberEndpoint(from, "${candidate.host}:${candidate.port}")
+        }
+        val contact = store.contact(from) ?: return
+        if (sessions[from]?.alive == true) return
+        // как и в LAN, инициатор строго один — лексикографически больший номер
+        if (identity.number < from) return
+        val now = System.currentTimeMillis()
+        if (now - (lastConnectAttempt[from] ?: 0L) < RZ_CONNECT_GAP_MS) return
+        lastConnectAttempt[from] = now
+        Logx.i("net", "рандеву: пробую прямой канал с $from (${candidates.size} адресов)")
+        spawn("sof-rz-connect-$from") { ensureSession(contact) }
+    }
+
+    private fun onCloudFrame(from: String, frameType: Int, payload: ByteArray) {
+        val contact = store.contact(from) ?: Contact(number = from)
+        if (contact.publicKeyHex.isEmpty()) {
+            Logx.i("net", "кадр от $from через free-сервер, но ключа нет — игнорирую")
+            return
+        }
+        val ctx = cloudCtx(contact) ?: return
+        dispatchEncrypted(ctx, frameType, payload)
+    }
+
+    private fun onCloudCall(from: String, signal: Map<String, Any?>) {
+        val contact = store.contact(from) ?: return
+        val ctx = cloudCtx(contact) ?: return
+        when (signal.str("a")) {
+            "invite" -> {
+                val callId = signal.str("id")
+                val mediaPort = signal.anInt("mp")
+                activeCall = CallState(
+                    from, callId, false, 0, mediaPort, ctx.host,
+                    ctx.mediaSend, ctx.mediaRecv, ctx.mediaIv, ctx.out
+                )
+                listener.onIncomingCall(from, callId)
+            }
+            "accept" -> {
+                val call = activeCall ?: return
+                call.remotePort = signal.anInt("mp")
+                audio?.connect(call.remoteHost, call.remotePort)
+                listener.onCallState("active")
+            }
+            else -> endCall("собеседник завершил звонок")
+        }
+    }
+
+    // ---- утилиты
 
     fun onlineCount(): Int = sessions.values.count { it.alive }
 
     fun statusSummary(): String {
         val count = onlineCount()
-        return if (count == 0) "нет активных каналов" else "активных каналов: $count"
+        val cloud = when {
+            !settings.rendezvousEnabled -> "free-серверы выключены"
+            rendezvous?.isConnected == true -> "free-сервер на связи"
+            else -> "free-сервер недоступен"
+        }
+        return if (count == 0) "нет прямых каналов · $cloud" else "прямых каналов: $count · $cloud"
     }
 
     fun statusText(peer: String): String {
         val session = sessions[peer]
-        return when {
-            session != null && session.alive -> {
-                val rtt = if (session.rttMs >= 0) ", RTT ${session.rttMs} мс" else ""
-                "на связи (${session.channel}$rtt)"
-            }
-            else -> "нет прямого канала"
+        if (session != null && session.alive) {
+            val rtt = if (session.rttMs >= 0) ", RTT ${session.rttMs} мс" else ""
+            return "на связи (${session.channelName}$rtt)"
         }
+        val cached = peerOffers[peer]
+        if (cached != null && cached.isNotEmpty()) return "адрес известен (${cached.first()}), канал поднимается"
+        return "нет прямого канала"
     }
 
     fun connectedPeers(): List<String> = sessions.values.filter { it.alive }.map { it.number }

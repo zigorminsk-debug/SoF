@@ -39,7 +39,8 @@ class AudioEngine {
     @Volatile
     private var remotePort = 0
 
-    private var mediaKey: ByteArray = ByteArray(32)
+    private var sendKey: ByteArray = ByteArray(32)
+    private var recvKey: ByteArray = ByteArray(32)
     private var ivPrefix: ByteArray = ByteArray(8)
     private var sendSequence = 0L
     private var captureThread: Thread? = null
@@ -52,9 +53,10 @@ class AudioEngine {
 
     /** Занимает UDP-порт и готовит микрофон/динамик. Возвращает фактический локальный порт. */
     @SuppressLint("MissingPermission")
-    fun open(preferredPort: Int, mediaKey: ByteArray, ivPrefix: ByteArray): Int {
+    fun open(preferredPort: Int, mediaSend: ByteArray, mediaRecv: ByteArray, ivPrefix: ByteArray): Int {
         close()
-        this.mediaKey = mediaKey
+        this.sendKey = mediaSend
+        this.recvKey = mediaRecv
         this.ivPrefix = ivPrefix
         val ds = try {
             DatagramSocket(null as InetSocketAddress?).apply {
@@ -223,11 +225,11 @@ class AudioEngine {
 
     private fun seal(sequence: Long, payload: ByteArray): ByteArray {
         val nonce = nonceFor(sequence)
-        return Crypto.aesEncrypt(mediaKey, nonce, payload, byteArrayOf(0x4D))
+        return Crypto.aesEncrypt(sendKey, nonce, payload, byteArrayOf(0x4D))
     }
 
     private fun open(sequence: Long, payload: ByteArray): ByteArray? = try {
-        Crypto.aesDecrypt(mediaKey, nonceFor(sequence), payload, byteArrayOf(0x4D))
+        Crypto.aesDecrypt(recvKey, nonceFor(sequence), payload, byteArrayOf(0x4D))
     } catch (e: Exception) {
         null
     }

@@ -63,6 +63,46 @@ public class VectorTests
         var salt = Crypto.Sha256(Crypto.Unhex(v.Str("nonceClientHex")), Crypto.Unhex(v.Str("nonceServerHex")));
         var material = Crypto.Hkdf(ikm, salt, Encoding.UTF8.GetBytes("SoF/v1/session"), 72);
         Assert.Equal(v.Str("materialHex"), Crypto.Hex(material));
+
+        var media = Crypto.Hkdf(ikm, salt, Encoding.UTF8.GetBytes("SoF/v1/media"), 72);
+        Assert.Equal(v.Str("mediaMaterialHex"), Crypto.Hex(media));
+        Assert.NotEqual(Crypto.Hex(material[..32]), Crypto.Hex(media[..32]));
+    }
+
+    [Fact]
+    public void SessionMediaKeysAreDirectional()
+    {
+        using var alice = System.Security.Cryptography.ECDiffieHellman.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        using var bob = System.Security.Cryptography.ECDiffieHellman.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var aliceParams = alice.ExportParameters(true);
+        var bobParams = bob.ExportParameters(true);
+        var nonceA = Crypto.RandomBytes(16);
+        var nonceB = Crypto.RandomBytes(16);
+        var aKeys = SessionKdf.Derive(aliceParams, Crypto.PublicFromParams(bobParams), nonceA, nonceB, true);
+        var bKeys = SessionKdf.Derive(bobParams, Crypto.PublicFromParams(aliceParams), nonceA, nonceB, false);
+
+        var client = new SecureSession(aKeys.SendKey, aKeys.RecvKey, aKeys.IvPrefix, aKeys.MediaSendKey, aKeys.MediaRecvKey, aKeys.MediaIvPrefix);
+        var server = new SecureSession(bKeys.SendKey, bKeys.RecvKey, bKeys.IvPrefix, bKeys.MediaSendKey, bKeys.MediaRecvKey, bKeys.MediaIvPrefix);
+
+        var packet = new byte[] { 1, 2, 3 };
+        var sealedPacket = client.SealMedia(7, packet);
+        Assert.Equal(packet, server.OpenMedia(7, sealedPacket));
+        var back = server.SealMedia(7, new byte[] { 4, 5, 6 });
+        Assert.Equal(new byte[] { 4, 5, 6 }, client.OpenMedia(7, back));
+        Assert.Null(client.OpenMedia(7, sealedPacket));
+    }
+
+    [Fact]
+    public void MailboxMediaKeysMatchForBothSides()
+    {
+        var alice = Identity.Generate();
+        var bob = Identity.Generate();
+        var a = Mailbox.MediaKeys(alice, bob.PublicBytes, alice.Number, bob.Number);
+        var b = Mailbox.MediaKeys(bob, alice.PublicBytes, bob.Number, alice.Number);
+        Assert.Equal(a.SendKey, b.RecvKey);
+        Assert.Equal(a.RecvKey, b.SendKey);
+        Assert.Equal(a.IvPrefix, b.IvPrefix);
+        Assert.False(a.SendKey.AsSpan().SequenceEqual(Mailbox.Keys(alice, bob.PublicBytes, alice.Number, bob.Number).SendKey));
     }
 
     [Fact]
@@ -109,8 +149,8 @@ public class VectorTests
         var aKeys = SessionKdf.Derive(aliceParams, Crypto.PublicFromParams(bobParams), nonceA, nonceB, true);
         var bKeys = SessionKdf.Derive(bobParams, Crypto.PublicFromParams(aliceParams), nonceA, nonceB, false);
 
-        var client = new SecureSession(aKeys.SendKey, aKeys.RecvKey, aKeys.IvPrefix, aKeys.MediaKey);
-        var server = new SecureSession(bKeys.SendKey, bKeys.RecvKey, bKeys.IvPrefix, bKeys.MediaKey);
+        var client = new SecureSession(aKeys.SendKey, aKeys.RecvKey, aKeys.IvPrefix, aKeys.MediaSendKey, aKeys.MediaRecvKey, aKeys.MediaIvPrefix);
+        var server = new SecureSession(bKeys.SendKey, bKeys.RecvKey, bKeys.IvPrefix, bKeys.MediaSendKey, bKeys.MediaRecvKey, bKeys.MediaIvPrefix);
 
         var hello = Encoding.UTF8.GetBytes("привет, SoF");
         using var s1 = new MemoryStream(client.Seal(FrameType.Text, hello));

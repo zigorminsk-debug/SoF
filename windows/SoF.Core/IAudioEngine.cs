@@ -10,7 +10,7 @@ public interface IAudioEngine : IDisposable
     int LocalPort { get; }
 
     /// <summary>Занимает UDP-порт и открывает микрофон/динамик. Возвращает локальный порт.</summary>
-    int Open(int preferredPort, byte[] mediaKey, byte[] ivPrefix);
+    int Open(int preferredPort, byte[] mediaSendKey, byte[] mediaRecvKey, byte[] ivPrefix);
 
     /// <summary>Задаёт адрес собеседника для исходящего потока.</summary>
     void Connect(string host, int port);
