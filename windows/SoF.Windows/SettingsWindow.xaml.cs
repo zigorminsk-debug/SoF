@@ -65,12 +65,12 @@ public partial class SettingsWindow : Window
         _settings.ServiceAccountJson = ServiceAccountBox.Text.Trim();
         _settings.FirebaseClientJson = FirebaseClientBox.Text.Trim();
         _store.SaveSettings(_settings);
-        var sender = string.IsNullOrWhiteSpace(_settings.ServiceAccountJson)
+        var fcmSender = string.IsNullOrWhiteSpace(_settings.ServiceAccountJson)
             ? null
             : new FcmSender(_settings.ServiceAccountJson);
-        _manager.Fcm = sender;
+        _manager.Fcm = fcmSender;
         MessageBox.Show(
-            sender?.IsConfigured == true
+            fcmSender?.IsConfigured == true
                 ? "Service account принят: побудки Android-контактов включены."
                 : "Service account не разобран — отправка push недоступна.",
             "SoF");

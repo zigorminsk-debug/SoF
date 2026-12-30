@@ -57,7 +57,7 @@ class AudioEngine {
         this.mediaKey = mediaKey
         this.ivPrefix = ivPrefix
         val ds = try {
-            DatagramSocket(null).apply {
+            DatagramSocket(null as InetSocketAddress?).apply {
                 reuseAddress = true
                 bind(InetSocketAddress(preferredPort))
                 soTimeout = 500

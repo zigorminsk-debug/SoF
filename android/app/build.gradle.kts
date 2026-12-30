@@ -24,8 +24,12 @@ android {
         buildConfig = true
     }
 
-    // Java/Kotlin target оставлен по умолчанию (1.8) — так AGP не ругается на
-    // «inconsistent JVM-target compatibility», а Java-исходников в проекте нет.
+    // Kotlin на JDK 17 по умолчанию компилирует в 17, поэтому Java-задачи выставлены так же,
+    // иначе Gradle падает на «Inconsistent JVM-target compatibility».
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
     buildTypes {
         debug {
             isMinifyEnabled = false
