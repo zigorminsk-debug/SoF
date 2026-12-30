@@ -8,3 +8,4 @@
 | 9 | 1.0.9 | 2026-12-30 | [build-9](https://github.com/zigorminsk-debug/SoF/releases/tag/build-9) |
 | 10 | 1.0.10 | 2026-12-30 | [build-10](https://github.com/zigorminsk-debug/SoF/releases/tag/build-10) |
 | 11 | 1.0.11 | 2026-12-30 | [build-11](https://github.com/zigorminsk-debug/SoF/releases/tag/build-11) |
+| 19 | 1.0.19 | 2026-12-30 | [build-19](https://github.com/zigorminsk-debug/SoF/releases/tag/build-19) |
