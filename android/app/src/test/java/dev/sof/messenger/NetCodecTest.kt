@@ -72,9 +72,12 @@ class NetCodecTest {
     @Test
     fun mqttConnectAndPublishFraming() {
         val connect = MqttCodec.encodeConnect("sof-test", 60)
-        assertEquals(MqttCodec.CONNECT, (connect[0].toInt() and 0xFF) shr 4)
-        val name = String(connect, 4, 6, Charsets.US_ASCII)
-        assertEquals("MQTT", name)
+        val connectPacket = MqttCodec.readPacket(ByteArrayInputStream(connect))
+        assertEquals(MqttCodec.CONNECT, connectPacket.type)
+        // variable header: 0x00 0x04 "MQTT" 4 (level) 0x02 (clean session) keepalive
+        assertEquals("MQTT", String(connectPacket.body, 2, 4, Charsets.US_ASCII))
+        assertEquals(4, connectPacket.body[6].toInt() and 0xFF)
+        assertTrue(String(connectPacket.body, Charsets.US_ASCII).contains("sof-test"))
 
         val topic = "sof/v1/r/abcdef0123456789abcdef01"
         val payload = ByteArray(500) { (it % 97).toByte() }
