@@ -54,6 +54,8 @@ public sealed class SessionManager : IDisposable
     private CancellationTokenSource _cts;
     private TcpListener _listener;
     private Discovery _discovery;
+    private Rendezvous _rendezvous;
+    private long _lastOfferBroadcast;
     private IAudioEngine _audio;
     private CallState _activeCall;
 
@@ -97,6 +99,7 @@ public sealed class SessionManager : IDisposable
             _discovery = new Discovery(Identity.Number, DisplayName, MyTcpPort, OnBeacon);
             _discovery.Start();
         }
+        if (Settings.RendezvousEnabled) StartRendezvous();
         var token = _cts.Token;
         _ = Task.Run(() => OutboxLoop(token), token);
         _ = Task.Run(() => PingLoop(token), token);
@@ -111,6 +114,8 @@ public sealed class SessionManager : IDisposable
         _listener = null;
         _discovery?.Stop();
         _discovery = null;
+        _rendezvous?.Stop();
+        _rendezvous = null;
         foreach (var session in _sessions.Values) session.Close();
         _sessions.Clear();
         _audio?.Close();
@@ -122,7 +127,9 @@ public sealed class SessionManager : IDisposable
     {
         var restart = settings.TcpPort != Settings.TcpPort ||
                       settings.DiscoveryEnabled != Settings.DiscoveryEnabled ||
-                      settings.RelayEnabled != Settings.RelayEnabled;
+                      settings.RelayEnabled != Settings.RelayEnabled ||
+                      settings.RendezvousEnabled != Settings.RendezvousEnabled ||
+                      settings.Brokers != Settings.Brokers;
         Settings = settings;
         RelayEnabled = settings.RelayEnabled;
         DiscoveryEnabled = settings.DiscoveryEnabled;
@@ -518,6 +525,13 @@ public sealed class SessionManager : IDisposable
         {
             Logx.I("net", $"нельзя отправить {contact.Number}: нет публичного ключа (добавьте карточку)");
             SetStatus(contact.Number, message.Id, "failed");
+            return;
+        }
+        // Бесплатные публичные брокеры: тот же E2E-конверт, но транспорт MQTT.
+        if (SendCloud(contact.Number, FrameType.Text, Protocol.Text(message.Id, message.Ts, message.Body)))
+        {
+            SetStatus(contact.Number, message.Id, "sent");
+            Logx.I("net", $"сообщение {message.Id} доставлено через free-сервер");
             return;
         }
         var envelope = SealMailbox(contact, Protocol.Text(message.Id, message.Ts, message.Body));
@@ -1053,6 +1067,11 @@ public sealed class SessionManager : IDisposable
             {
                 if (now - entry.Value.Ts > 60000) _discovered.TryRemove(entry.Key, out _);
             }
+            if (now - _lastOfferBroadcast > 30000)
+            {
+                _lastOfferBroadcast = now;
+                PublishOffers();
+            }
         }
     }
 
@@ -1099,6 +1118,109 @@ public sealed class SessionManager : IDisposable
             }
             _store.SaveOutbox(remaining);
         }
+    }
+
+    // ---- бесплатные публичные серверы (рандеву) -----------------------------
+
+    private readonly ConcurrentDictionary<string, List<Rendezvous.Candidate>> _peerOffers = new();
+
+    private void StartRendezvous()
+    {
+        var brokers = Settings.BrokerList();
+        var rv = new Rendezvous(
+            Identity,
+            () => DisplayName,
+            () => FcmToken,
+            () => MyTcpPort,
+            () => Settings.UdpPort,
+            brokers,
+            Settings.StunList(),
+            OnPeerOffer,
+            OnCloudFrame,
+            (_, _) => Logx.I("rz", "сигнализация звонка через free-сервер не поддержана на Windows"),
+            line => Logx.I("rz", line));
+        _rendezvous = rv;
+        rv.Start();
+        Logx.I("net", $"рандеву через free-серверы: {string.Join(", ", brokers)}");
+    }
+
+    private void PublishOffers()
+    {
+        var rv = _rendezvous;
+        if (rv is null || !rv.IsConnected) return;
+        foreach (var contact in _store.Contacts())
+        {
+            if (string.IsNullOrEmpty(contact.PublicKeyHex)) continue;
+            if (_sessions.TryGetValue(contact.Number, out var session) && session.Alive) continue;
+            rv.PublishOffer(contact);
+        }
+    }
+
+    private void OnPeerOffer(string from, List<Rendezvous.Candidate> candidates)
+    {
+        if (candidates.Count == 0) return;
+        _peerOffers[from] = candidates;
+        foreach (var candidate in candidates)
+        {
+            if (candidate.Kind == "tcp") _store.RememberEndpoint(from, $"{candidate.Host}:{candidate.Port}");
+        }
+        var contact = _store.Contact(from);
+        if (contact is null) return;
+        if (_sessions.TryGetValue(from, out var existing) && existing.Alive) return;
+        // инициатор строго один — лексикографически больший номер (как и в LAN)
+        if (string.CompareOrdinal(Identity.Number, from) < 0) return;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var last = _lastConnectAttempt.TryGetValue(from, out var value) ? value : 0;
+        if (now - last < 6000) return;
+        _lastConnectAttempt[from] = now;
+        Logx.I("net", $"рандеву: пробую прямой канал с {from} ({candidates.Count} адресов)");
+        _ = Task.Run(() => EnsureSession(contact));
+    }
+
+    private void OnCloudFrame(string from, int frameType, byte[] payload)
+    {
+        var contact = _store.Contact(from);
+        if (contact is null || string.IsNullOrEmpty(contact.PublicKeyHex))
+        {
+            Logx.I("net", $"кадр от {from} через free-сервер, но ключа нет — игнорирую");
+            return;
+        }
+        switch (frameType)
+        {
+            case FrameType.Text:
+                var json = Protocol.ParseJson(payload);
+                var message = new StoredMessage
+                {
+                    Id = json.Str("id"),
+                    Peer = from,
+                    Ts = json.Long("ts"),
+                    Outgoing = false,
+                    Kind = "text",
+                    Body = json.Str("body"),
+                    Status = "received"
+                };
+                _store.AppendMessage(message);
+                SendCloud(from, FrameType.Delivered, Protocol.Delivered(message.Id));
+                MessageReceived?.Invoke(from, message);
+                break;
+            case FrameType.Delivered:
+                var deliveredId = Protocol.ParseJson(payload).Str("id");
+                _store.UpdateMessage(from, deliveredId, m => m.Status = "delivered");
+                MessageStatusChanged?.Invoke(from, deliveredId, "delivered");
+                break;
+            default:
+                Logx.I("net", $"free-сервер: кадр {FrameType.Name(frameType)} от {from} на Windows не поддержан");
+                break;
+        }
+    }
+
+    private bool SendCloud(string peer, int type, byte[] payload)
+    {
+        var rv = _rendezvous;
+        if (rv is null || !rv.IsConnected) return false;
+        var contact = _store.Contact(peer);
+        if (contact is null || string.IsNullOrEmpty(contact.PublicKeyHex)) return false;
+        return rv.SendFrame(contact, type, payload);
     }
 
     private void OnBeacon(Discovery.Beacon beacon)

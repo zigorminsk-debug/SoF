@@ -52,4 +52,17 @@ public sealed class AppSettings
     public bool AutoAcceptFiles { get; set; } = true;
     public string FirebaseClientJson { get; set; } = string.Empty;
     public string ServiceAccountJson { get; set; } = string.Empty;
+
+    /// <summary>Разрешить «создание пары» через бесплатные публичные серверы (STUN + MQTT).</summary>
+    public bool RendezvousEnabled { get; set; } = true;
+
+    /// <summary>Свои MQTT-брокеры через запятую; пусто — бесплатные по умолчанию.</summary>
+    public string Brokers { get; set; } = string.Empty;
+
+    /// <summary>Свои STUN-серверы через запятую; пусто — бесплатные по умолчанию.</summary>
+    public string StunServers { get; set; } = string.Empty;
+
+    public List<string> BrokerList() => FreeServers.ParseList(Brokers, FreeServers.Brokers);
+
+    public List<string> StunList() => FreeServers.ParseList(StunServers, FreeServers.Stun);
 }

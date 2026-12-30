@@ -94,7 +94,10 @@ public sealed class Store
                 RelayEnabled = json.Bool("relayEnabled", true),
                 AutoAcceptFiles = json.Bool("autoAcceptFiles", true),
                 FirebaseClientJson = json.Str("firebaseClientJson"),
-                ServiceAccountJson = json.Str("serviceAccountJson")
+                ServiceAccountJson = json.Str("serviceAccountJson"),
+                RendezvousEnabled = json.Bool("rendezvousEnabled", true),
+                Brokers = json.Str("brokers"),
+                StunServers = json.Str("stunServers")
             };
         }
         catch (Exception)
@@ -113,7 +116,10 @@ public sealed class Store
             ("relayEnabled", settings.RelayEnabled),
             ("autoAcceptFiles", settings.AutoAcceptFiles),
             ("firebaseClientJson", settings.FirebaseClientJson),
-            ("serviceAccountJson", settings.ServiceAccountJson)));
+            ("serviceAccountJson", settings.ServiceAccountJson),
+            ("rendezvousEnabled", settings.RendezvousEnabled),
+            ("brokers", settings.Brokers),
+            ("stunServers", settings.StunServers)));
         File.WriteAllText(_settingsFile, json);
     }
 
