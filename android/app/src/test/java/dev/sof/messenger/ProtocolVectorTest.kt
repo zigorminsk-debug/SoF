@@ -38,8 +38,8 @@ class ProtocolVectorTest {
             File("shared/vectors.json")
         )
         val file = candidates.firstOrNull { it.exists() }
-            ?: fail("shared/vectors.json не найден, cwd=${File(".").absolutePath}")
-        return Json.parse(file!!.readText()).asObj()
+            ?: error("shared/vectors.json не найден, cwd=${File(".").absolutePath}")
+        return Json.parse(file.readText()).asObj()
     }
 
     @Test
