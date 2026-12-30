@@ -1,7 +1,6 @@
 package dev.sof.messenger.net
 
 import dev.sof.messenger.core.Crypto
-import dev.sof.messenger.core.Identity
 import dev.sof.messenger.core.Json
 import dev.sof.messenger.core.Logx
 import dev.sof.messenger.core.Mailbox

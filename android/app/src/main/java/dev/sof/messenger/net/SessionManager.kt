@@ -1464,17 +1464,17 @@ class SessionManager(
         when (signal.str("a")) {
             "invite" -> {
                 val callId = signal.str("id")
-                val mediaPort = signal.anInt("mp")
-                activeCall = CallState(
-                    from, callId, false, 0, mediaPort, ctx.host,
-                    ctx.mediaSend, ctx.mediaRecv, ctx.mediaIv, ctx.out
-                )
+                applyInvite(from, callId, signal.anInt("mp"), signal.str("mh"), signal.str("mh2"), ctx)
+                activeCall?.notified = true
                 listener.onIncomingCall(from, callId)
+                listener.onCallState("incoming")
             }
             "accept" -> {
                 val call = activeCall ?: return
                 call.remotePort = signal.anInt("mp")
-                audio?.connect(call.remoteHost, call.remotePort)
+                if (signal.str("mh").isNotBlank()) call.remoteHost = signal.str("mh")
+                call.answeredAt = System.currentTimeMillis()
+                audio?.connect(mediaDestinations(call))
                 listener.onCallState("active")
             }
             else -> endCall("собеседник завершил звонок")

@@ -34,7 +34,7 @@ class CallSignalingTest {
         assertNull(Identity.normalizeNumber("+375291234567"))
         assertNull(Identity.normalizeNumber("SOF-1234-5678-9012"))          // мало символов
         assertNull(Identity.normalizeNumber("SOF-1234-5678-9012-3456-78"))  // много символов
-        assertNull(Identity.normalizeNumber("SOF-1234-5678-9012-345Z"))     // Z нет в Crockford-алфавите
+        assertNull(Identity.normalizeNumber("SOF-1234-5678-9012-345*"))     // «*» нет в Crockford-алфавите
     }
 
     @Test

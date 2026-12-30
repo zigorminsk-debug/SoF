@@ -110,7 +110,7 @@ public class NetCodecTests
         Assert.Equal("SOF-F9PP-CA6Q-789Q-JSXB", Identity.NormalizeNumber("F9PPCA6Q789QJSXB"));
         Assert.Equal("SOF-1111-1111-1111-1111", Identity.NormalizeNumber("SOF-IIII-LLLL-IIII-LLLL"));
         Assert.Null(Identity.NormalizeNumber("+375291234567"));
-        Assert.Null(Identity.NormalizeNumber("SOF-1234-5678-9012-345Z"));
+        Assert.Null(Identity.NormalizeNumber("SOF-1234-5678-9012-345*"));
         var identity = Identity.Generate();
         Assert.Equal(identity.Number, Identity.NormalizeNumber(identity.Number));
     }
