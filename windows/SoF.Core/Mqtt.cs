@@ -167,7 +167,7 @@ public sealed class MqttClient : IDisposable
         try
         {
             _tcp = new TcpClient { NoDelay = true };
-            var task = _tcp.ConnectAsync(_host, _port).AsTask();
+            var task = _tcp.ConnectAsync(_host, _port);
             if (!task.Wait(timeoutMs)) throw new IOException("timeout");
             _stream = _tcp.GetStream();
             _stream.ReadTimeout = 0;

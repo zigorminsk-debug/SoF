@@ -29,10 +29,10 @@ public static class Stun
         packet[0] = 0x00;
         packet[1] = TypeBindingRequest;
         // длина атрибутов = 0 (packet[2..3])
-        packet[4] = (byte)(Magic >> 24);
-        packet[5] = (byte)(Magic >> 16);
-        packet[6] = (byte)(Magic >> 8);
-        packet[7] = (byte)Magic;
+        packet[4] = unchecked((byte)(Magic >> 24));
+        packet[5] = unchecked((byte)(Magic >> 16));
+        packet[6] = unchecked((byte)(Magic >> 8));
+        packet[7] = unchecked((byte)Magic);
         Buffer.BlockCopy(transactionId, 0, packet, 8, 12);
         return packet;
     }
@@ -63,10 +63,10 @@ public static class Stun
                     if (attrType == AttrXorMappedAddress)
                     {
                         port ^= Magic >> 16;
-                        address[0] ^= (byte)(Magic >> 24);
-                        address[1] ^= (byte)(Magic >> 16);
-                        address[2] ^= (byte)(Magic >> 8);
-                        address[3] ^= (byte)Magic;
+                        address[0] ^= unchecked((byte)(Magic >> 24));
+                        address[1] ^= unchecked((byte)(Magic >> 16));
+                        address[2] ^= unchecked((byte)(Magic >> 8));
+                        address[3] ^= unchecked((byte)Magic);
                     }
                     var host = new IPAddress(address).ToString();
                     return new Endpoint(host, port, localPort);
