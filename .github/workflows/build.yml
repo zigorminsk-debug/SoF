@@ -54,12 +54,27 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Unit tests (protocol vectors)
+      - name: Build + unit tests (errors are surfaced as annotations)
         working-directory: android
-        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace -PbuildNumber=${{ needs.prepare.outputs.number }}
-      - name: Assemble debug APK
-        working-directory: android
-        run: gradle :app:assembleDebug --no-daemon --stacktrace -PbuildNumber=${{ needs.prepare.outputs.number }}
+        run: |
+          set -o pipefail
+          if gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace \
+               -PbuildNumber=${{ needs.prepare.outputs.number }} > build.log 2>&1; then
+            echo "gradle OK: $(wc -l < build.log) строк лога"
+          else
+            echo "===== gradle FAILED, tail ====="
+            tail -n 150 build.log
+            SUMMARY=$(tail -c 6000 build.log | tr '\n' '|' | sed 's/%/%25/g' | cut -c1-6000)
+            echo "::error title=gradle failure::$SUMMARY"
+            exit 1
+          fi
+      - name: Save gradle log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-log
+          path: android/build.log
+          if-no-files-found: ignore
       - name: Collect artifacts
         run: |
           mkdir -p out
@@ -89,15 +104,37 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
-      - name: Restore
-        run: dotnet restore windows/SoF.Windows/SoF.Windows.csproj
-      - name: Unit tests (protocol vectors)
-        run: dotnet test windows/SoF.Core.Tests/SoF.Core.Tests.csproj -c Release --logger "console;verbosity=normal"
-      - name: Publish self-contained exe
-        run: >
-          dotnet publish windows/SoF.Windows/SoF.Windows.csproj -c Release -r win-x64
-          --self-contained true -p:PublishSingleFile=true -p:EnableWindowsTargeting=true
-          -p:Version=${{ needs.prepare.outputs.version }} -o publish
+      - name: Build, test, publish (errors are surfaced as annotations)
+        shell: pwsh
+        run: |
+          $number = "${{ needs.prepare.outputs.number }}"
+          $version = "${{ needs.prepare.outputs.version }}"
+          $log = "build.log"
+          function Report($step) {
+            $summary = (Get-Content $log -Tail 120) -join " | "
+            $summary = $summary.Replace("%","%25")
+            if ($summary.Length -gt 6000) { $summary = $summary.Substring(0, 6000) }
+            Write-Host "::error title=$step::$summary"
+          }
+          dotnet restore windows/SoF.Windows/SoF.Windows.csproj *>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { Report "restore"; exit 1 }
+          dotnet test windows/SoF.Core.Tests/SoF.Core.Tests.csproj -c Release --logger "console;verbosity=normal" *>&1 | Tee-Object -FilePath $log -Append
+          if ($LASTEXITCODE -ne 0) { Report "unit tests"; exit 1 }
+          dotnet publish windows/SoF.Windows/SoF.Windows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableWindowsTargeting=true -p:Version=$version -o publish *>&1 | Tee-Object -FilePath $log -Append
+          if ($LASTEXITCODE -ne 0) { Report "publish"; exit 1 }
+          Write-Host "windows build OK"
+      - name: Show log tail
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path build.log) { Get-Content build.log -Tail 40 }
+      - name: Save dotnet log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-log
+          path: build.log
+          if-no-files-found: ignore
       - name: Package zip
         shell: pwsh
         run: |

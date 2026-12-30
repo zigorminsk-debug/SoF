@@ -24,15 +24,8 @@ android {
         buildConfig = true
     }
 
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
+    // Java/Kotlin target оставлен по умолчанию (1.8) — так AGP не ругается на
+    // «inconsistent JVM-target compatibility», а Java-исходников в проекте нет.
     buildTypes {
         debug {
             isMinifyEnabled = false
