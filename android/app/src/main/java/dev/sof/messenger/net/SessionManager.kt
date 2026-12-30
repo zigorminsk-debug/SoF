@@ -1075,6 +1075,10 @@ class SessionManager(
             target.signal = ctx.out
         }
         activeCall = target
+        // если трубку уже взяли до прихода приглашения — перецеливаем медиа на новые адреса
+        if (target.answeredAt > 0 && mediaPort > 0) {
+            audio?.connect(mediaDestinations(target))
+        }
     }
 
     /** Звонок пришёл пушем (приложение спало): кольцо без предварительного «знакомства». */
