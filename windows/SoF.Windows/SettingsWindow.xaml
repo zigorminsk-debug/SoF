@@ -1,0 +1,55 @@
+<Window x:Class="SoF.Windows.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SoF — настройки" Height="760" Width="820" Background="#12161C"
+        WindowStartupLocation="CenterOwner">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="16">
+            <TextBlock Text="Настройки" FontSize="22" FontWeight="Bold" Foreground="#E6EDF3" />
+            <TextBlock x:Name="VersionText" FontSize="11" Foreground="#8B98A5" Margin="0,2,0,12" />
+
+            <TextBlock Text="Мой номер" FontSize="14" FontWeight="Bold" Foreground="#2E9E7E" />
+            <TextBlock x:Name="MyNumberText" FontSize="20" FontWeight="Bold" Foreground="#E6EDF3" />
+            <TextBlock x:Name="FingerprintText" FontSize="11" Foreground="#8B98A5" />
+            <TextBox x:Name="CardBox" Height="70" Margin="0,6,0,0" IsReadOnly="True" TextWrapping="Wrap"
+                     VerticalScrollBarVisibility="Auto" Background="#1B2029" Foreground="#E6EDF3" />
+            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                <Button Content="Копировать карточку" Click="CopyCard_Click" />
+                <Button Content="Экспорт идентичности" Click="Export_Click" Margin="8,0,0,0" />
+                <Button Content="Импорт идентичности" Click="Import_Click" Margin="8,0,0,0" />
+            </StackPanel>
+
+            <TextBlock Text="Профиль и транспорт" FontSize="14" FontWeight="Bold" Foreground="#2E9E7E" Margin="0,16,0,0" />
+            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                <TextBlock Text="Имя:" VerticalAlignment="Center" Width="120" />
+                <TextBox x:Name="DisplayNameBox" Width="300" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                <TextBlock Text="TCP-порт:" VerticalAlignment="Center" Width="120" />
+                <TextBox x:Name="TcpPortBox" Width="100" />
+                <TextBlock Text="UDP-порт:" VerticalAlignment="Center" Width="100" Margin="16,0,0,0" />
+                <TextBox x:Name="UdpPortBox" Width="100" />
+            </StackPanel>
+            <CheckBox x:Name="DiscoveryCheck" Content="LAN-обнаружение (multicast)" Margin="0,8,0,0" />
+            <CheckBox x:Name="RelayCheck" Content="Разрешить релей через пиров" Margin="0,4,0,0" />
+            <Button Content="Сохранить" Click="Save_Click" Margin="0,8,0,0" HorizontalAlignment="Left" />
+
+            <TextBlock Text="Google Push (FCM)" FontSize="14" FontWeight="Bold" Foreground="#2E9E7E" Margin="0,16,0,0" />
+            <TextBlock FontSize="10" Foreground="#8B98A5" TextWrapping="Wrap"
+                       Text="Windows может только отправлять push (пробуждать Android-контакты). Вставьте service-account JSON из своего Firebase-проекта. Подробности: docs/SETUP_PUSH.md" />
+            <TextBox x:Name="ServiceAccountBox" Height="110" Margin="0,6,0,0" AcceptsReturn="True"
+                     TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#1B2029" Foreground="#E6EDF3" />
+            <TextBox x:Name="FirebaseClientBox" Height="60" Margin="0,6,0,0" AcceptsReturn="True"
+                     TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#1B2029" Foreground="#E6EDF3" />
+            <Button Content="Сохранить push-настройки" Click="SavePush_Click" Margin="0,8,0,0" HorizontalAlignment="Left" />
+
+            <TextBlock Text="Диагностика" FontSize="14" FontWeight="Bold" Foreground="#2E9E7E" Margin="0,16,0,0" />
+            <Button Content="Обновить лог" Click="RefreshLog_Click" Margin="0,6,0,0" HorizontalAlignment="Left" />
+            <TextBox x:Name="LogBox" Height="160" Margin="0,6,0,0" IsReadOnly="True" AcceptsReturn="True"
+                     TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                     Background="#0E1218" Foreground="#8B98A5" FontFamily="Consolas" FontSize="11" />
+
+            <Button Content="Закрыть" Click="Close_Click" Margin="0,16,0,0" HorizontalAlignment="Right" Width="120" />
+        </StackPanel>
+    </ScrollViewer>
+</Window>
