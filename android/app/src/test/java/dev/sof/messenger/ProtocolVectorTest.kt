@@ -65,7 +65,7 @@ class ProtocolVectorTest {
             Crypto.unhex(v.str("ikmHex")),
             Crypto.unhex(v.str("saltHex")),
             Crypto.unhex(v.str("infoHex")),
-            v["length"] as Int
+            (v["length"] as Number).toInt()
         )
         assertEquals(v.str("okmHex"), Crypto.hex(okm))
     }

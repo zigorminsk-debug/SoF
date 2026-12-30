@@ -73,7 +73,8 @@ class Identity(val privateKey: PrivateKey, val publicKey: PublicKey) {
                 sb.append(v.toString().padStart(4, '0'))
                 i += 2
             }
-            val digits = sb.toString()
+            // 12 цифр = 3 группы по 4 (спецификация PROTOCOL.md §1, совпадает с C#-версией)
+            val digits = sb.toString().take(12)
             return digits.chunked(4).joinToString("-")
         }
 
