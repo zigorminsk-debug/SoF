@@ -64,7 +64,11 @@ jobs:
           else
             echo "===== gradle FAILED, tail ====="
             tail -n 150 build.log
-            SUMMARY=$(tail -c 6000 build.log | tr '\n' '|' | sed 's/%/%25/g' | cut -c1-6000)
+            SUMMARY=$(grep -E "^e: |^w: .*: warning|error:|What went wrong|^FAILURE:|Execution failed for task|Unresolved reference|Caused by:" build.log \
+                        | head -n 40 | tr '\n' '|' | sed 's/%/%25/g' | cut -c1-6000)
+            if [ -z "$SUMMARY" ]; then
+              SUMMARY=$(tail -c 3000 build.log | tr '\n' '|' | sed 's/%/%25/g')
+            fi
             echo "::error title=gradle failure::$SUMMARY"
             exit 1
           fi
@@ -111,7 +115,12 @@ jobs:
           $version = "${{ needs.prepare.outputs.version }}"
           $log = "build.log"
           function Report($step) {
-            $summary = (Get-Content $log -Tail 120) -join " | "
+            $errors = Get-Content $log | Select-String -Pattern "error CS|error MSB|error NU|Build FAILED|Failed!|error MC|error XFC|Assert" | Select-Object -First 40
+            if ($errors) {
+              $summary = ($errors | ForEach-Object { $_.Line.Trim() }) -join " | "
+            } else {
+              $summary = (Get-Content $log -Tail 120) -join " | "
+            }
             $summary = $summary.Replace("%","%25")
             if ($summary.Length -gt 6000) { $summary = $summary.Substring(0, 6000) }
             Write-Host "::error title=$step::$summary"

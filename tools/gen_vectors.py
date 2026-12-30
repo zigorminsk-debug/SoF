@@ -123,7 +123,8 @@ vectors = {
         "sharedSecretHex": "a5" * 32,
         "nonceClientHex": "0102030405060708090a0b0c0d0e0f10",
         "nonceServerHex": "1112131415161718191a1b1c1d1e1f20",
-        "materialHex": hkdf(bytes.fromhex("a5" * 32),
+        # ikm = SHA-256(raw ECDH secret) — ровно так это делают обе реализации
+        "materialHex": hkdf(hashlib.sha256(bytes.fromhex("a5" * 32)).digest(),
                             hashlib.sha256(bytes.fromhex("0102030405060708090a0b0c0d0e0f10") +
                                            bytes.fromhex("1112131415161718191a1b1c1d1e1f20")).digest(),
                             b"SoF/v1/session", 72).hex(),
